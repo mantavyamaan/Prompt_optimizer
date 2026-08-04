@@ -1,4 +1,4 @@
-# Prompt Optimizer Prompt Optimizer
+# Prompt Optimizer
 
 > **🌐 [Try the Live Demo →](https://mantavyamaan.github.io/Prompt_optimizer/docs/)**
 

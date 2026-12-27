@@ -1,17 +1,27 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 import time
+from pathlib import Path
 
+from .backends import ModelUnavailable
 from .compiler import code_sha, compile_prompt
 from .db import conn, dumps, new_id
 from .evaluators import EVALUATORS
 from .models import BenchmarkCase, GenParams, Prompt, PromptModules, RunManifest
 
 CONCURRENCY = 4
-CASE_TIMEOUT_SECONDS = 90
+
+
+@functools.lru_cache(maxsize=1)
+def scoring_sha() -> str:
+    """Changes whenever the code that renders or scores a case does, so old scores aren't reused."""
+    folder = Path(__file__).parent
+    sources = (folder / name for name in ("compiler.py", "evaluators.py", "runner.py"))
+    return hashlib.sha256(b"\0".join(source.read_bytes() for source in sources)).hexdigest()[:8]
 
 
 def dataset_snapshot_id(category: str, split: str) -> str:
@@ -29,10 +39,7 @@ def open_manifest(model_tag: str, category: str, split: str) -> RunManifest:
         run_id=new_id("run"), model_tag=model_tag,
         dataset_snapshot_id=dataset_snapshot_id(category, split),
         compiler_sha=compiler_sha,
-        # evaluator_sha tracks evaluator code separately from compiler code.
-        evaluator_sha=hashlib.sha256(
-            json.dumps(sorted(f.__name__ for f in EVALUATORS.get(category, [])), default=str).encode()
-        ).hexdigest()[:8],
+        evaluator_sha=scoring_sha(),
     )
     with conn() as connection:
         connection.execute(
@@ -80,8 +87,20 @@ def load_prompt(prompt_id: str) -> Prompt:
     )
 
 
+def user_input(case: BenchmarkCase) -> str:
+    """What the model gets to read: an idea as the user typed it, or an extraction request as JSON."""
+    if case.category == "prompt_design" and case.input.get("text"):
+        return str(case.input["text"])
+    return json.dumps(case.input, sort_keys=True)
+
+
 async def run_benchmark(backend, run_id: str, prompt: Prompt, cases: list[BenchmarkCase]) -> None:
-    """Run missing case records only; the composite primary key makes reruns safe."""
+    """Run missing case records only; the composite primary key makes reruns safe.
+
+    An answer that is wrong, too slow or refused is saved and scores 0. When the model service
+    itself fails, nothing is saved for that case and ModelUnavailable is raised at the end,
+    because a broken connection must not count against a prompt.
+    """
     with conn() as connection:
         done = {
             row["case_id"]
@@ -91,29 +110,27 @@ async def run_benchmark(backend, run_id: str, prompt: Prompt, cases: list[Benchm
             )
         }
 
-    # Fallback evaluator for categories not in EVALUATORS — returns a neutral result.
-    def _get_evaluators(cat: str):
-        if cat in EVALUATORS:
-            return EVALUATORS[cat]
-        return ()
-
     limiter = asyncio.Semaphore(CONCURRENCY)
+    unanswered: list[ModelUnavailable] = []
 
     async def evaluate(case: BenchmarkCase) -> None:
         async with limiter:
-            rendered = compile_prompt(prompt.modules, {"user_input": json.dumps(case.input, sort_keys=True)})
+            if unanswered:
+                return  # The service is down: don't wait for every other case to fail as well.
+            rendered = compile_prompt(prompt.modules, {"user_input": user_input(case)})
+            timing: dict[str, int] = {}
             start = time.perf_counter()
             try:
-                # Timeout wraps only a single generation attempt, not the retry loop.
-                output = await asyncio.wait_for(
-                    backend.generate(rendered, case.input, case.expected, prompt.gen_params),
-                    timeout=CASE_TIMEOUT_SECONDS,
+                output = await backend.generate(
+                    rendered, case.input, case.expected, prompt.gen_params, timing=timing,
                 )
+            except ModelUnavailable as exc:
+                unanswered.append(exc)
+                return
             except Exception as exc:
                 output = f"ERROR: {type(exc).__name__}: {exc}"
-            latency_ms = int((time.perf_counter() - start) * 1000)
-            evaluator_fns = _get_evaluators(case.category)
-            metrics = [metric(case, output).model_dump() for metric in evaluator_fns]
+            latency_ms = timing.get("ms", int((time.perf_counter() - start) * 1000))
+            metrics = [metric(case, output).model_dump() for metric in EVALUATORS.get(case.category, ())]
             with conn() as connection:
                 connection.execute(
                     "INSERT OR IGNORE INTO eval_results VALUES (?,?,?,?,?,?)",
@@ -122,7 +139,16 @@ async def run_benchmark(backend, run_id: str, prompt: Prompt, cases: list[Benchm
 
     await asyncio.gather(*(evaluate(case) for case in cases if case.case_id not in done))
     with conn() as connection:
-        connection.execute("UPDATE run_manifests SET completed=1 WHERE run_id=?", (run_id,))
+        # A run is complete when it holds every case of its split, not after its first batch.
+        connection.execute(
+            """UPDATE run_manifests SET completed=(
+                (SELECT COUNT(*) FROM eval_results e WHERE e.run_id=run_manifests.run_id AND e.prompt_id=?) >=
+                (SELECT COUNT(*) FROM benchmark_cases b WHERE b.category=run_manifests.category AND b.split=run_manifests.split)
+            ) WHERE run_id=?""",
+            (prompt.prompt_id, run_id),
+        )
+    if unanswered:
+        raise ModelUnavailable(f"The model service stopped answering, so nothing was judged ({unanswered[0]})")
 
 
 def per_case_scores(run_id: str, prompt_id: str) -> dict[str, float]:
@@ -143,13 +169,14 @@ def per_case_scores(run_id: str, prompt_id: str) -> dict[str, float]:
 
 
 def find_completed_run(prompt_id: str, model_tag: str, category: str, split: str) -> str | None:
+    """A full earlier run of this prompt with the same model, cases and scoring code."""
     snapshot = dataset_snapshot_id(category, split)
     with conn() as connection:
         row = connection.execute(
             """SELECT r.run_id FROM run_manifests r JOIN eval_results e ON e.run_id=r.run_id
             WHERE e.prompt_id=? AND r.model_tag=? AND r.category=? AND r.split=? AND r.dataset_snapshot_id=?
-            AND r.completed=1 GROUP BY r.run_id HAVING COUNT(*)=(SELECT COUNT(*) FROM benchmark_cases WHERE category=? AND split=?)
+            AND r.evaluator_sha=? AND r.completed=1 GROUP BY r.run_id HAVING COUNT(*)=(SELECT COUNT(*) FROM benchmark_cases WHERE category=? AND split=?)
             ORDER BY r.started_at DESC LIMIT 1""",
-            (prompt_id, model_tag, category, split, snapshot, category, split),
+            (prompt_id, model_tag, category, split, snapshot, scoring_sha(), category, split),
         ).fetchone()
     return row["run_id"] if row else None

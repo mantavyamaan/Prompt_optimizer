@@ -3,19 +3,52 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import time
 
 import httpx
 
+ATTEMPTS = 4
+# Time limit for one background attempt. Waiting for a chat message doesn't count.
+ATTEMPT_TIMEOUT_SECONDS = 90
+# Asking again can't change these answers: bad request, bad key, unknown model, ...
+_FINAL_STATUSES = {400, 401, 403, 404, 413, 422}
+# These say something about the service or the key, not about the prompt that was sent.
+_SERVICE_STATUSES = {401, 403, 404, 408, 429}
+
+
+class ModelUnavailable(RuntimeError):
+    """The model service failed. It says nothing about the prompt, so nothing is scored."""
+
+
+def _status(exc: BaseException) -> int | None:
+    return exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+
+
+def _is_service_problem(exc: BaseException) -> bool:
+    status = _status(exc)
+    if status is not None:
+        return status in _SERVICE_STATUSES or status >= 500
+    if isinstance(exc, httpx.TimeoutException):
+        return isinstance(exc, (httpx.ConnectTimeout, httpx.PoolTimeout))
+    return isinstance(exc, httpx.TransportError)
+
 
 class MockLLM:
-    """Deterministic backend for exercising the optimizer without an API key."""
+    """Deterministic backend for exercising the optimizer without an API key.
+
+    Every prompt solves about 72% of the cases, whatever its wording, so a harmless edit is
+    never truly better. Only the planted winner of the self-test is (99%).
+    """
 
     model_tag = "mock-v1"
 
     def __init__(self, skill_overrides: dict[str, float] | None = None) -> None:
         self.skill_overrides = skill_overrides or {}
 
-    async def generate(self, prompt: str, case_input: dict, expected: dict | None, gen_params, priority: int = 0) -> str:
+    async def generate(
+        self, prompt: str, case_input: dict, expected: dict | None, gen_params,
+        priority: int = 0, timing: dict | None = None,
+    ) -> str:
         digest = hashlib.sha256(prompt.encode()).hexdigest()
         skill = self.skill_overrides.get(digest[:16], 0.55 + (int(digest[:8], 16) % 35) / 100)
         if "PLANTED_WINNER" in prompt:
@@ -31,30 +64,22 @@ class MockLLM:
                 "input": case_input.get("text", ""),
                 "message": "Connect an OpenAI-compatible provider to enable live model responses.",
             }, indent=2)
-        return '{"error":"malformed"}'  # intentionally invalid JSON for testing
-
-
-# ── Shared priority state ──────────────────────────────────────────────────────
-# These are initialised lazily inside an async context to ensure the event loop
-# is already running when asyncio.Lock() is created.
-_ui_lock: asyncio.Lock | None = None
-_active_bg_requests: set[asyncio.Task] = set()
-_lock_init_guard = asyncio.Lock.__new__(asyncio.Lock)  # placeholder, replaced lazily
-
-
-def _get_ui_lock() -> asyncio.Lock:
-    global _ui_lock
-    if _ui_lock is None:
-        _ui_lock = asyncio.Lock()
-    return _ui_lock
+        return '{"error":"malformed"}'  # valid JSON without the requested keys, so it scores 0
 
 
 class HTTPBackend:
-    """OpenAI-compatible endpoint adapter (Ollama, vLLM, llama.cpp, etc.)."""
+    """OpenAI-compatible endpoint adapter (Ollama, vLLM, llama.cpp, etc.).
+
+    A chat message (priority=1) goes first: it stops the background requests of the same
+    backend, and they start again once the message is answered.
+    """
 
     def __init__(self, base_url: str, model: str, api_key: str = "x") -> None:
-        self.base_url = base_url.rstrip("/")
+        # Many providers give their address with /v1 at the end, so accept both forms.
+        self.base_url = base_url.rstrip("/").removesuffix("/v1")
         self.model_tag = model
+        self._ui_lock = asyncio.Lock()
+        self._background: set[asyncio.Task] = set()
         self._client = httpx.AsyncClient(
             timeout=600.0,
             headers={"Authorization": f"Bearer {api_key}"},
@@ -72,7 +97,7 @@ class HTTPBackend:
             },
         )
         response.raise_for_status()
-        return response.json()["choices"][0]["message"]["content"]
+        return response.json()["choices"][0]["message"]["content"] or ""
 
     async def generate(
         self,
@@ -81,62 +106,54 @@ class HTTPBackend:
         expected: dict | None,
         gen_params,
         priority: int = 0,
+        timing: dict | None = None,
     ) -> str:
-        ui_lock = _get_ui_lock()
+        """timing["ms"] receives the model's own time, without waiting, retries or interruptions."""
+        timing = {} if timing is None else timing
+        send = self._send_now if priority == 1 else self._send_in_background
+        failures = 0
+        while True:
+            try:
+                return await send(prompt, gen_params, timing)
+            except Exception as exc:
+                failures += 1
+                if failures >= ATTEMPTS or _status(exc) in _FINAL_STATUSES:
+                    if _is_service_problem(exc):
+                        raise ModelUnavailable(f"{type(exc).__name__}: {exc}") from exc
+                    raise
+            await asyncio.sleep(2 ** (failures - 1))
 
-        if priority == 1:
-            # UI request: cancel all background tasks and jump the queue.
-            async with ui_lock:
-                for req in list(_active_bg_requests):
-                    req.cancel()
-                if _active_bg_requests:
-                    # Brief pause to let cancellations propagate before we start.
-                    await asyncio.sleep(0.3)
+    async def _send_now(self, prompt: str, gen_params, timing: dict) -> str:
+        async with self._ui_lock:
+            for request in list(self._background):
+                request.cancel()
+            started = time.perf_counter()
+            output = await self._do_post(prompt, gen_params)
+            timing["ms"] = int((time.perf_counter() - started) * 1000)
+            return output
 
-                last_exc: BaseException = RuntimeError("generation failed after retries")
-                for attempt in range(4):
-                    try:
-                        return await self._do_post(prompt, gen_params)
-                    except Exception as exc:
-                        last_exc = exc
-                        if attempt < 3:
-                            await asyncio.sleep(2 ** attempt)
-                raise last_exc
-        else:
-            # Background request: yield to UI and respect cancellations.
-            max_cancellations = 20
-            cancellation_count = 0
-            last_exc: BaseException = RuntimeError("generation failed after retries")
-
-            for attempt in range(4):
-                while True:
-                    # Block until no UI request is running.
-                    async with ui_lock:
-                        pass
-
-                    req_task = asyncio.current_task()
-                    if req_task is not None:
-                        _active_bg_requests.add(req_task)
-                    try:
-                        return await self._do_post(prompt, gen_params)
-                    except asyncio.CancelledError:
-                        cancellation_count += 1
-                        if cancellation_count >= max_cancellations:
-                            raise RuntimeError(f"background task cancelled {max_cancellations} times; giving up")
-                        # Wait for the UI request to finish, then retry.
-                        await asyncio.sleep(0.1)
-                        continue
-                    except Exception as exc:
-                        last_exc = exc
-                        break
-                    finally:
-                        if req_task is not None:
-                            _active_bg_requests.discard(req_task)
-
-                if attempt < 3:
-                    await asyncio.sleep(2 ** attempt)
-
-            raise last_exc
+    async def _send_in_background(self, prompt: str, gen_params, timing: dict) -> str:
+        while True:
+            async with self._ui_lock:
+                pass  # Wait until no chat message is being answered.
+            started = time.perf_counter()
+            request = asyncio.create_task(self._do_post(prompt, gen_params))
+            self._background.add(request)
+            try:
+                # wait() leaves the request alone when this task itself is cancelled (shutdown),
+                # so a cancelled request below can only mean that a chat message came first.
+                done, _ = await asyncio.wait({request}, timeout=ATTEMPT_TIMEOUT_SECONDS)
+            finally:
+                self._background.discard(request)
+                if not request.done():
+                    request.cancel()
+            if not done:
+                raise TimeoutError(f"no answer within {ATTEMPT_TIMEOUT_SECONDS} seconds")
+            if request.cancelled():
+                continue
+            output = request.result()
+            timing["ms"] = int((time.perf_counter() - started) * 1000)
+            return output
 
     async def close(self) -> None:
         await self._client.aclose()

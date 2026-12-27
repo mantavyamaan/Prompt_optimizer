@@ -156,7 +156,7 @@ If your local provider uses a different route or request schema, add a small bac
 
 The Prompt Optimizer interface includes:
 
-- A focused Prompt Architect chat with sample requests to get started.
+- A focused Prompt Architect screen with sample requests to get started, and a 3D view of the eight parts of your prompt.
 - The model that answers, and a dialog to use your own provider for the session.
 - For the last response: how many of the eight prompt parts were found, the latency, and the trace identifier.
 - A 0-100 rating for each response. It is stored locally and drives the A/B test.

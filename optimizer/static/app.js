@@ -1,244 +1,122 @@
-const input = document.querySelector('#promptInput');
-const composer = document.querySelector('#composer');
-const sendButton = document.querySelector('#sendButton');
-const messages = document.querySelector('#messages');
-const chatScroll = document.querySelector('#chatScroll');
-const welcome = document.querySelector('#welcome');
-const template = document.querySelector('#messageTemplate');
-const providerDialog = document.querySelector('#providerDialog');
-const providerForm = document.querySelector('#providerForm');
-const providerError = document.querySelector('#providerError');
+/* ─── SMALL TOOLS FOR THE SCREEN ───────────────────────────── */
+const $=(q,el=document)=>el.querySelector(q), all=(q,el=document)=>[...el.querySelectorAll(q)];
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const setMetal=(el,text)=>{ el.textContent=text; el.dataset.t=text; };
+const range=el=>el.style.setProperty("--p",(el.value-el.min)/(el.max-el.min));
+let toastTimer; function toast(text){ const t=$("#toast"); t.textContent=text; t.classList.add("on"); clearTimeout(toastTimer); toastTimer=setTimeout(()=>t.classList.remove("on"),3200); }
+/* light on the glass follows the mouse, and words of metal catch it */
+if(!matchMedia("(max-width: 1020px), (hover: none) and (pointer: coarse)").matches){
+  addEventListener("pointermove",e=>{ const f=e.target.closest?.(".foil"); if(f){ const b=f.getBoundingClientRect(); f.style.setProperty("--mx",e.clientX-b.left+"px"); f.style.setProperty("--my",e.clientY-b.top+"px"); } const h=$("h1.metal"); if(h){ const b=h.getBoundingClientRect(); h.style.setProperty("--sheen",e.clientX-b.left-130+"px"); } },{passive:true});
+}
+/* tabs: one row of buttons, one pane for each */
+function tabs(row,onShow=()=>{}){
+  const list=all("[role=tab]",row), show=(id,focus)=>{ row.style.setProperty("--i",Math.max(0,list.findIndex(b=>b.dataset.tab===id))); list.forEach(b=>{ const on=b.dataset.tab===id; b.setAttribute("aria-selected",on); b.tabIndex=on?0:-1; if(on&&focus) b.focus(); $("#p-"+b.dataset.tab).hidden=!on; }); onShow(id); };
+  row.addEventListener("click",e=>{ const b=e.target.closest("[role=tab]"); if(b&&!b.disabled) show(b.dataset.tab); });
+  row.addEventListener("keydown",e=>{ const by={ArrowRight:1,ArrowLeft:-1}[e.key]; if(!by) return; const on=list.filter(b=>!b.disabled), i=on.findIndex(b=>b.getAttribute("aria-selected")==="true"); show(on[(i+by+on.length)%on.length].dataset.tab,true); e.preventDefault(); });
+  return show;
+}
+/* numbers under the scene: light sweeps over one that changed, and a share gets a bar */
+all(".fact b").forEach(b=>{ let was=b.textContent, at=0; const see=()=>{ const t=b.textContent.trim(), f=b.closest(".fact"), of=/([\d.]+)\s*(?:of|\/)\s*([\d.]+)/.exec(t), share=/([\d.]+)\s*%/.exec(t), now=performance.now(); f.style.setProperty("--w",of&&+of[2]?Math.min(1,of[1]/of[2]):share?Math.min(1,share[1]/100):0); if(t!==was&&now-at>1500){ f.classList.remove("hit"); void f.offsetWidth; f.classList.add("hit"); } if(t!==was) at=now; was=t; }; new MutationObserver(see).observe(b,{childList:true,characterData:true,subtree:true}); });
+{ const v=$(".verdict"); let at=0; if(v) new MutationObserver(()=>{ const now=performance.now(); if(now-at<400) return; at=now; v.classList.remove("new"); void v.offsetWidth; v.classList.add("new"); }).observe(v,{childList:true,characterData:true,subtree:true}); }
+/* the four drawings get depth: the same lines twice more behind them, and a light that runs along the bright ones */
+all(".steps4 article > svg").forEach((svg,n)=>{ const art=document.createElement("div"), deck=document.createElement("div"); art.className="art"; deck.className="deck"; svg.before(art); art.append(deck); for(let i=0;i<2;i++){ const c=svg.cloneNode(true); c.classList.add("under"); deck.prepend(c); } deck.append(svg);
+  all(".hard",svg).slice(0,3).forEach((line,i)=>{ const p=line.cloneNode(); p.setAttribute("class","pulse"); p.setAttribute("pathLength","1"); p.style.animationDelay=-(n*0.7+i*0.5)+"s"; line.after(p); });
+  const card=svg.closest("article"); card.addEventListener("pointermove",e=>{ if(e.pointerType!=="mouse") return; const b=card.getBoundingClientRect(); card.style.setProperty("--tx",((e.clientX-b.left)/b.width-0.5).toFixed(3)); card.style.setProperty("--ty",((e.clientY-b.top)/b.height-0.5).toFixed(3)); },{passive:true}); card.addEventListener("pointerleave",()=>{ card.style.setProperty("--tx",0); card.style.setProperty("--ty",0); }); });
+{ const io=new IntersectionObserver(list=>list.forEach(e=>e.target.classList.toggle("live",e.isIntersecting))); all(".steps4 article").forEach(x=>io.observe(x)); }
+/* panels further down swing up as they come into view */
+if(!matchMedia("(prefers-reduced-motion: reduce)").matches){ const io=new IntersectionObserver(list=>list.forEach(e=>{ if(e.isIntersecting){ e.target.classList.add("in"); io.unobserve(e.target); } }),{rootMargin:"0px 0px -6% 0px"}); all("#how .foil").forEach((x,i)=>{ x.classList.add("wait"); x.style.setProperty("--d",(x.closest(".steps4")?i%4*70:0)+"ms"); io.observe(x); }); }
+const copyText=async(text,said="Copied")=>{ try{ await navigator.clipboard.writeText(text); }catch{ const a=document.createElement("textarea"); a.value=text; a.style.cssText="position:fixed;opacity:0"; document.body.append(a); a.select(); document.execCommand("copy"); a.remove(); } toast(said); };
 
-// Who answers: the server's own model (Ollama or a provider set on the server), or your key.
-const SOURCES = {
-  ollama: { name: 'Ollama', detail: 'local Ollama', chip: 'OLLAMA' },
-  http: { name: 'Server model', detail: 'set on the server', chip: 'SERVER' },
-  api_key: { name: 'API provider', detail: 'session API key', chip: 'API KEY' },
-};
+/* ============================================================
+   THE SCREEN
+   The same for the live demo and for the app on your computer. Engine writes the
+   prompt: architect.js in the demo, api.js next to the real service.
+   ============================================================ */
+/* the eight parts, and the words that give each one away. A heading counts first, then any line */
+const PARTS = [
+  ['Role', /\b(expert role|role|persona|you are|act as)\b/i], ['Objective', /\b(objectives?|goals?|mission|purpose|task)\b/i], ['Context', /\b(context|background|audience|assumptions?|situation)\b/i], ['Requirements', /\b(requirements?|must|features?|needs to|should)\b/i],
+  ['Constraints', /\b(constraints?|do not|don't|avoid|never|limitations?|boundaries)\b/i], ['Deliverables', /\b(deliverables?|deliver|provide|produce|include)\b/i], ['Quality bar', /\b(quality|verify|verification|acceptance|success criteria|checklist|standards?)\b/i], ['Output format', /\b(output|format|response structure|structure your|respond|return)\b/i]
+];
+const names = all('[data-part]'), scene = Scene({ host: $('#scene'), box: $('#box'), words: () => $('#words'), tags: names }).start();
+const show = tabs($('.bar [role=tablist]')), still = matchMedia('(prefers-reduced-motion: reduce)').matches, narrow = () => innerWidth <= 1020;
+let session = [], now = null, stop = null;
 
-let serverMode = 'ollama';
-let sessionProvider = null;
-let submitting = false;
-let lastTraceId = '';
-
-function timeLabel() {
-  return new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' }).format(new Date());
+/* ─── READING THE ANSWER ───────────────────────────────────── */
+/* the answer is a heading, the prompt in a code block, and notes. A model can leave out any of it */
+function read(output) {
+  const text = String(output ?? '').trim(), from = text.search(/^[ \t]*```/m); if (from < 0) return { prompt: text, notes: '', cut: false };
+  const start = text.indexOf('\n', from) + 1, last = text.search(/\n[ \t]*```[ \t]*(?![\s\S]*\n[ \t]*```)/); const closed = start > 0 && last >= start - 1; if (!start) return { prompt: text, notes: '', cut: false };
+  const before = text.slice(0, from).replace(/^[#*\s]*copy-ready prompt[*:\s]*/i, '').trim(), after = closed ? text.slice(last).replace(/^\s*```[ \t]*/, '').replace(/^[#*\s]*notes?[*:\s]*\n/i, '').trim() : '';
+  return { prompt: text.slice(start, closed ? last : undefined).trim(), notes: [before, after].filter(Boolean).join('\n\n'), cut: !closed };
+}
+function find(prompt) {
+  const lines = prompt.split('\n'), title = l => /^\s*(#{1,6}\s|\*\*|\d+[.)]\s*\*\*|<\w)/.test(l) || (/:\s*$/.test(l) && l.length < 60), used = new Set();
+  const heads = PARTS.map(([, re]) => { const i = lines.findIndex((l, n) => title(l) && !used.has(n) && re.test(l)); if (i >= 0) used.add(i); return i; });
+  return { at: heads.map((h, i) => (h >= 0 ? h : lines.findIndex(l => PARTS[i][1].test(l)))), titled: heads.map(h => h >= 0) };
 }
 
-function scrollToEnd() {
-  chatScroll.scrollTo({ top: chatScroll.scrollHeight, behavior: 'smooth' });
+/* ─── SHOWING A PROMPT ─────────────────────────────────────── */
+const words = s => (s.match(/\S+/g) || []).length;
+function open(item, fresh) {
+  now = item; const n = item.at.filter(l => l >= 0).length, lines = item.prompt.split('\n'), byLine = new Map(); item.at.forEach((l, i) => { if (l >= 0) byLine.set(l, [...(byLine.get(l) || []), i]); });
+  $('#text').innerHTML = lines.map((l, i) => (byLine.has(i) ? `<mark data-l="${byLine.get(i).join(' ')}">${esc(l)}</mark>` : esc(l))).join('\n'); $('#text').scrollTop = 0;
+  $('#parts').innerHTML = PARTS.map(([name], i) => (item.at[i] >= 0 ? `<button type="button" class="chip${item.titled[i] ? '' : ' faint'}" data-i="${i}"${item.titled[i] ? '' : ' title="Only mentioned, without a heading of its own"'}>${name}</button>` : `<span class="chip none">${name}</span>`)).join('');
+  const said = item.at.filter((l, i) => l >= 0 && !item.titled[i]).length; $('#said').hidden = !said; $('#said').textContent = `${said === 1 ? 'One part is' : `${said} parts are`} only mentioned, without a heading of ${said === 1 ? 'its' : 'their'} own. That counts half in the score that the optimizer uses.`;
+  $('#notes-card').hidden = !item.notes; $('#notes').textContent = item.notes; $('#cut').hidden = !item.cut; $('#title').textContent = 'Your prompt';
+  $('#f-parts').textContent = `${n} of 8`; $('#f-words').textContent = words(item.prompt); $('#f-time').innerHTML = Engine.demo ? item.assumed : item.ms < 950 ? `${Math.round(item.ms)} <small>ms</small>` : `${(item.ms / 1000).toFixed(1)} <small>s</small>`;
+  const missing = PARTS.filter((p, i) => item.at[i] < 0).map(p => p[0].toLowerCase());
+  $('#verdict').innerHTML = n === 8 ? `<b>Your prompt is ready, with all eight parts.</b> Copy it, and paste it into the model of your choice.` : `<b>Your prompt is ready.</b> I found ${n} of the eight parts. ${missing.length > 3 ? 'Read it before you use it.' : `Not found: ${esc(missing.join(', '))}.`}`;
+  Object.entries({ model: item.backend, source: { ollama: 'Ollama on this computer', http: 'A provider that the service is set to use', api_key: 'Your API key, this session only', demo: 'This page, in your browser' }[item.source] || item.source, kind: String(item.category).replaceAll('_', ' '), sure: `${n} of 8`, time: `${Math.round(item.ms)} ms`, trace: item.trace_id }).forEach(([k, v]) => { const el = $('#d-' + k); if (el) el.textContent = v; }); $('#copy-id').disabled = false;
+  rating(item); $('#t-prompt').disabled = false; if (fresh) scene.close(item.at.map(l => l >= 0)); else scene.show(item.at.map(l => l >= 0)); names.forEach((el, i) => { el.style.setProperty('--off', item.at[i] < 0 ? 1 : 0); });
 }
-
-function autoResize() {
-  input.style.height = 'auto';
-  input.style.height = `${Math.min(input.scrollHeight, 145)}px`;
+function part(i, jump) {
+  if (!now || !(now.at[i] >= 0)) return; scene.choose(i); if (jump) show('prompt'); all('#parts .chip').forEach((c, n) => c.classList.toggle('bright', n === i));
+  all('#text mark').forEach(m => m.classList.toggle('on', m.dataset.l.split(' ').includes(String(i)))); const m = $('#text mark.on'), box = $('#text'); if (m) box.scrollTo({ top: m.offsetTop - box.offsetTop - 16 > 0 ? m.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 18 : 0, behavior: still ? 'auto' : 'smooth' });
 }
+scene.onpart = i => part(i, true); $('#parts').addEventListener('click', e => { const b = e.target.closest('button'); if (b) part(+b.dataset.i); });
+$('#copy').addEventListener('click', () => copyText(now.prompt, 'Prompt copied')); $('#copy-all').addEventListener('click', () => copyText(now.output, 'Everything copied')); $('#copy-id').addEventListener('click', () => copyText(now.trace_id, 'ID copied'));
 
-function setConnection({ label, detail, source = 'OLLAMA', offline = false }) {
-  document.querySelector('#connectionText').textContent = label;
-  document.querySelector('#modelState').textContent = detail;
-  document.querySelector('#sourceChip').textContent = source;
-  document.querySelector('#statusDot').style.background = offline ? 'var(--danger)' : 'var(--lime)';
-}
+/* ─── RATING ───────────────────────────────────────────────── */
+const score = $('#score'), rateBtn = $('#rate');
+function rating(item) { score.value = item.score ?? 50; score.disabled = item.score != null; $('#score-out').textContent = score.value; range(score); rateBtn.disabled = item.score != null; rateBtn.textContent = item.score != null ? 'Rated' : 'Save the rating'; $('#f-rate').textContent = item.score ?? '–'; }
+score.addEventListener('input', () => { range(score); $('#score-out').textContent = score.value; }); range(score);
+rateBtn.addEventListener('click', async () => { const item = now, value = +score.value; rateBtn.disabled = true; try { await Engine.rate(item.trace_id, value); item.score = value; if (now === item) rating(item); past(); toast(`Rated ${value} out of 100`); } catch (e) { rateBtn.disabled = false; rateBtn.textContent = 'Try again'; toast(e.message); } });
 
-function addMessage(content, author, options = {}) {
-  const node = template.content.firstElementChild.cloneNode(true);
-  node.classList.toggle('user', author === 'You');
-  node.dataset.traceId = options.traceId || '';
-  node.querySelector('.message-meta b').textContent = author;
-  node.querySelector('time').textContent = timeLabel();
-  node.querySelector('pre').textContent = content;
-  const actions = node.querySelector('.message-actions');
-  if (options.traceId) {
-    actions.hidden = false;
-    const slider = node.querySelector('.score-slider');
-    const display = node.querySelector('.score-display');
-    const submitBtn = node.querySelector('.score-submit');
-    if (slider && display && submitBtn) {
-        slider.addEventListener('input', () => { display.textContent = slider.value; });
-        submitBtn.addEventListener('click', () => submitScore(node, slider.value, submitBtn));
-    }
-    node.querySelector('[data-copy-response]').addEventListener('click', () => copyText(content, node.querySelector('[data-copy-response]')));
-  } else {
-    actions.remove();
-  }
-  messages.append(node);
-  scrollToEnd();
-  return node;
-}
+/* ─── THIS SESSION ─────────────────────────────────────────── */
+const short = s => (s.length > 120 ? s.slice(0, 120) + '…' : s);
+function past() { $('#past').innerHTML = session.map((x, i) => `<button type="button" data-i="${i}"><b>${esc(short(x.text))}</b><span>${x.clock} · ${x.at.filter(l => l >= 0).length} of 8 parts · ${words(x.prompt)} words${x.score != null ? ` · rated ${x.score}` : ''}</span></button>`).reverse().join('') || '<p class="hint">Nothing yet.</p>'; }
+$('#past').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { open(session[b.dataset.i]); show('prompt'); } }); past();
+const first = $('#verdict').innerHTML, idea = $('#idea');
+function fresh() { if (stop) return; now = null; idea.value = ''; scene.rest(); $('#verdict').innerHTML = first; ['parts', 'words', 'time', 'rate'].forEach(k => { $('#f-' + k).textContent = '–'; }); all('[id^=d-]').forEach(el => { el.textContent = '–'; }); $('#copy-id').disabled = true; $('#t-prompt').disabled = true; $('#problem').hidden = true; show('idea'); idea.focus(); }
+$('#again').addEventListener('click', fresh); $('#fresh').addEventListener('click', fresh); addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); fresh(); } });
 
-function addTyping() {
-  const node = document.createElement('article');
-  node.className = 'message';
-  node.innerHTML = '<div class="avatar" aria-hidden="true"></div><div class="typing" aria-label="Generating"><i></i><i></i><i></i></div>';
-  messages.append(node);
-  scrollToEnd();
-  return node;
-}
-
-function setSubmitting(value) {
-  submitting = value;
-  sendButton.disabled = value;
-  sendButton.querySelector('span').textContent = value ? 'Generating…' : 'Generate prompt';
-}
-
-async function copyText(value, button) {
+/* ─── WRITING ONE ──────────────────────────────────────────── */
+async function write(raw) {
+  const text = raw.trim(); if (stop) return; $('#problem').hidden = !!text; $('#problem').textContent = 'Describe your idea first. One sentence is enough.'; if (!text) { idea.focus(); return; }
+  stop = new AbortController(); const go = $('#go'), label = go.innerHTML, from = performance.now(), clock = setInterval(() => { if (!Engine.demo) $('#f-time').innerHTML = `${((performance.now() - from) / 1000).toFixed(0)} <small>s</small>`; }, 1000);
+  idea.value = text; idea.blur(); go.disabled = true; go.innerHTML = '<i class="spin"></i> Generating…'; $('#abort').hidden = false; ['parts', 'words', 'time', 'rate'].forEach(k => { $('#f-' + k).textContent = '–'; }); $('#verdict').innerHTML = '<b>Your idea is on its way in.</b> The parts of the prompt come together now.'; scene.write(); if (narrow()) $('#words').scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'start' });
   try {
-    await navigator.clipboard.writeText(value);
-    const original = button.textContent;
-    button.textContent = 'Copied';
-    window.setTimeout(() => { button.textContent = original; }, 1300);
-  } catch {
-    button.textContent = 'Copy failed';
-  }
+    const answer = await Engine.write(text, stop.signal), seen = read(answer.output), item = { ...answer, ...seen, text, ...find(seen.prompt), ms: performance.now() - from, clock: new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' }).format(new Date()) };
+    session.push(item); open(item, true); past(); if (!narrow()) show('prompt'); else { show('prompt'); toast('Your prompt is ready below'); } if (!Engine.demo) model(item.backend);
+  } catch (e) {
+    if (e.name === 'AbortError') { $('#verdict').innerHTML = '<b>You stopped waiting.</b> Your idea is still here, so you can send it again.'; toast('Stopped'); }
+    else { console.error(e); $('#verdict').innerHTML = `<b>I couldn't generate a prompt.</b> ${esc(e.message)}`; toast('No prompt this time'); if (!Engine.demo) { $('#state').textContent = Engine.provider ? 'API provider unavailable' : 'Model unavailable'; $('#state').classList.add('off'); } }
+    scene.fail();
+  } finally { clearInterval(clock); stop = null; go.disabled = false; go.innerHTML = label; $('#abort').hidden = true; }
 }
+$('#form').addEventListener('submit', e => { e.preventDefault(); write(idea.value); }); $('#abort').addEventListener('click', () => stop?.abort());
+idea.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); write(idea.value); } });
+$('#tries').addEventListener('click', e => { const b = e.target.closest('button'); if (b && !stop) { idea.value = b.dataset.prompt; write(b.dataset.prompt); } });
 
-async function submitScore(message, score, button) {
-  const traceId = message.dataset.traceId;
-  if (!traceId) return;
-  try {
-    const response = await fetch('/feedback', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trace_id: traceId, signal: `score:${score}` }) });
-    if (!response.ok) throw new Error();
-    button.textContent = 'Rated';
-    button.disabled = true;
-  } catch {
-    button.textContent = 'Try again';
-  }
-}
-
-async function ask(rawText) {
-  const text = rawText.trim();
-  if (!text || submitting) return;
-  welcome.hidden = true;
-  addMessage(text, 'You');
-  input.value = '';
-  autoResize();
-  setSubmitting(true);
-  const typing = addTyping();
-  const started = performance.now();
-  const body = { text };
-  if (sessionProvider) body.provider = sessionProvider;
-  try {
-    const response = await fetch('/query', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(Array.isArray(data.detail) ? data.detail.map((item) => item.msg).join('. ') : data.detail || 'The selected model is unavailable.');
-    typing.remove();
-    lastTraceId = data.trace_id;
-    addMessage(data.output, 'Prompt Optimizer', { traceId: data.trace_id });
-    document.querySelector('#parts').textContent = data.parts ? `${data.parts_found} of ${data.parts}` : '—';
-    document.querySelector('#latency').textContent = `${Math.round(performance.now() - started)}ms`;
-    document.querySelector('#trace').textContent = `trace_id  ${data.trace_id}\ncategory  ${data.category}\nbackend   ${data.backend}\nsource    ${data.source}`;
-    const source = SOURCES[data.source] || SOURCES.ollama;
-    setConnection({ label: `${source.name} connected`, detail: `${data.backend} · ${source.detail}`, source: source.chip });
-  } catch (error) {
-    typing.remove();
-    addMessage(`I couldn’t generate a prompt: ${error.message}`, 'Prompt Optimizer');
-    const source = sessionProvider ? SOURCES.api_key : SOURCES[serverMode];
-    setConnection({ label: `${source.name} unavailable`, detail: 'Check your selected model connection and try again.', source: source.chip, offline: true });
-  } finally {
-    setSubmitting(false);
-    input.focus();
-  }
-}
-
-async function refreshHealth() {
-  try {
-    const response = await fetch('/health');
-    const data = await response.json();
-    serverMode = SOURCES[data.mode] ? data.mode : 'ollama';
-    document.querySelector('#ollamaChoice b').textContent = serverMode === 'http' ? 'The server\'s model' : 'Local Ollama';
-    document.querySelector('#ollamaChoice small').textContent = `Default · ${data.backend}`;
-    const source = sessionProvider ? SOURCES.api_key : SOURCES[serverMode];
-    setConnection({ label: `${source.name} selected`, detail: `${sessionProvider ? sessionProvider.model : data.backend} · ${source.detail}`, source: source.chip });
-  } catch {
-    setConnection({ label: 'Server unavailable', detail: 'Start Prompt Optimizer, then refresh this page.', offline: true });
-  }
-}
-
-function resetConversation() {
-  messages.replaceChildren();
-  welcome.hidden = false;
-  lastTraceId = '';
-  document.querySelector('#parts').textContent = '—';
-  document.querySelector('#latency').textContent = '—';
-  document.querySelector('#trace').textContent = 'No response yet.';
-  input.focus();
-}
-
-composer.addEventListener('submit', (e) => {
-  e.preventDefault();
-  ask(input.value);
-});
-
-input.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey) {
-    e.preventDefault();
-    ask(input.value);
-  }
-});
-
-input.addEventListener('input', autoResize);
-
-document.querySelector('#newChat').addEventListener('click', resetConversation);
-
-document.querySelectorAll('.suggestion').forEach(btn => {
-  btn.addEventListener('click', () => ask(btn.dataset.prompt));
-});
-
-document.querySelector('#openProviderFromSide')?.addEventListener('click', () => providerDialog.showModal());
-document.querySelector('#providerButton')?.addEventListener('click', () => providerDialog.showModal());
-document.querySelector('#closeProvider')?.addEventListener('click', () => providerDialog.close());
-document.querySelector('#clearProvider')?.addEventListener('click', useServerModel);
-
-function useServerModel() {
-  sessionProvider = null;
-  document.querySelector('#providerKey').value = '';
-  providerDialog.close();
-  refreshHealth();
-}
-
-if (providerForm) {
-  providerForm.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const formData = new FormData(providerForm);
-    // The names are the ones that POST /query expects.
-    const provider = {
-      base_url: formData.get('base_url').trim(),
-      model: formData.get('model').trim(),
-      api_key: formData.get('api_key').trim(),
-    };
-    if (!/^https?:\/\/./.test(provider.base_url) || !provider.model) {
-      providerError.textContent = 'Enter an address that begins with http:// or https://, and a model name.';
-      providerError.hidden = false;
-      return;
-    }
-    providerError.hidden = true;
-    sessionProvider = provider;
-    providerDialog.close();
-    refreshHealth();
+/* ─── ONLY ON YOUR COMPUTER: which model writes ────────────── */
+function model(name) { const el = $('#state'); if (!el) return; el.textContent = Engine.provider ? `${Engine.provider.model}, your key` : name; el.classList.remove('off'); }
+async function online() { const el = $('#state'); if (!el) return; try { const h = await Engine.health(); model(h.backend); $('#ollama-name').textContent = h.mode === 'http' ? `${h.backend}, from the provider that the service is set to use.` : `${h.backend}, with Ollama on this computer.`; } catch { el.textContent = 'Service offline'; el.classList.add('off'); } }
+if (!Engine.demo) {
+  const box = $('#provider'), shut = () => box.close(), own = () => { Engine.provider = null; $('#key').value = ''; shut(); online(); toast('Back to the default model'); };
+  $('#model').addEventListener('click', () => box.showModal()); $('#model-2').addEventListener('click', () => box.showModal()); $('#provider-shut').addEventListener('click', shut); box.addEventListener('click', e => { if (e.target === box) shut(); }); $('#ollama').addEventListener('click', own); $('#provider-clear').addEventListener('click', own);
+  $('#provider-form').addEventListener('submit', e => {
+    e.preventDefault(); const [base_url, name, api_key] = ['#url', '#name', '#key'].map(q => $(q).value.trim()), problem = !base_url || !name ? 'The address and the model are required.' : !/^https?:\/\//.test(base_url) ? 'The address must begin with http:// or https://.' : '';
+    $('#provider-problem').hidden = !problem; $('#provider-problem').textContent = problem; if (problem) return; Engine.provider = { base_url, model: name, api_key }; shut(); online(); toast(`${name} writes the next prompt`);
   });
+  online();
 }
-
-document.querySelector('#ollamaChoice')?.addEventListener('click', useServerModel);
-
-/* ── session details: hide, show, copy the ID ── */
-const shell = document.querySelector('.shell');
-const inspector = document.querySelector('#inspector');
-
-function showInspector(visible) {
-  inspector.hidden = !visible;
-  shell.classList.toggle('inspector-hidden', !visible);
-}
-
-document.querySelector('#closeInspector').addEventListener('click', () => showInspector(false));
-document.querySelector('#showInspector').addEventListener('click', () => showInspector(inspector.hidden));
-document.querySelector('#copyTrace').addEventListener('click', (e) => { if (lastTraceId) copyText(lastTraceId, e.currentTarget); });
-document.addEventListener('keydown', (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-    e.preventDefault();
-    resetConversation();
-  }
-});
-
-refreshHealth();
-

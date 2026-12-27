@@ -1,53 +1,94 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#0b1020" />
-    <title>Prompt Optimizer — Prompt Architect</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500&family=Inter:wght@400;500;600;700&family=Outfit:wght@400;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css" />
-    <link rel="stylesheet" href="./polish.css" />
-    <link rel="icon" href="data:," />
-  </head>
-  <body>
-    <div class="glow glow-one"></div><div class="glow glow-two"></div>
-    <main class="shell">
-      <aside class="sidebar" aria-label="Workspace navigation">
-        <a class="brand" href="/" aria-label="Prompt Optimizer home"><span class="brand-mark"><i></i><i></i><i></i></span>Prompt Optimizer</a>
-        <button class="new-chat" id="newChat" type="button"><span>+</span> New prompt <kbd>Ctrl K</kbd></button>
-        <nav class="workspace-nav"><p>WORKSPACE</p><button class="nav-link is-active" type="button"><span>✦</span> Prompt architect</button></nav>
-        <div class="sidebar-footer"><span class="privacy-dot"></span><span><b>Demo preview</b><small>Read-only mode</small></span><a href="https://github.com/mantavyamaan/Prompt_optimizer" target="_blank" style="text-decoration:none; color:inherit;" class="icon-button" aria-label="View on GitHub">★</a></div>
-      </aside>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Prompt Optimizer · Live demo</title>
+<meta name="description" content="Prompt Optimizer turns a rough idea into a complete prompt that you can paste into any language model, and keeps improving how it writes them.">
+<meta name="author" content="Mantavya Maan">
+<meta name="theme-color" content="#030305">
+<meta name="color-scheme" content="dark">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23f3f4f6'/%3E%3Cstop offset='1' stop-color='%23d1d5db'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='url(%23g)'/%3E%3Ctext x='32' y='44' font-family='Arial, sans-serif' font-size='30' font-weight='700' fill='%23000000' text-anchor='middle'%3EMM%3C/text%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Mona+Sans:wdth,wght@75..125,400..700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css?v=4">
+<link rel="stylesheet" href="polish.css?v=4">
+</head>
+<body id="top">
+<a class="skip" href="#panel">Skip to the controls</a>
+<header class="nav"><div class="wrap">
+  <a class="brand" href="https://mantavyamaan.github.io/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6l-6 6 6 6"/></svg><span>MM</span><b>Portfolio</b></a>
+  <nav class="tools" style="--n:5" aria-label="Projects"><a href="https://mantavyamaan.github.io/Neural-Gateway/demo/">Gateway</a><a href="https://mantavyamaan.github.io/Atlas-Router/atlas_router.html">Atlas</a><a href="https://mantavyamaan.github.io/DocuMind-AI/static_demo/">DocuMind</a><a href="https://mantavyamaan.github.io/Multi-Agent-Orchestrator/demo/">Agents</a><a href="https://mantavyamaan.github.io/Prompt_optimizer/docs/" aria-current="page">Prompts</a></nav>
+  <a class="repo" href="https://github.com/mantavyamaan/Prompt_optimizer">View the code</a>
+</div></header>
+<main>
+<section class="bench">
+  <div class="scene" id="scene"></div>
+  <div class="wrap cols">
+    <div class="stage">
+      <header id="words">
+        <p class="kind">Prompt Optimizer</p>
+        <h1 class="metal" data-t="Turn an idea into a great prompt.">Turn an idea into a great prompt.</h1>
+        <p class="verdict" id="verdict" aria-live="polite">Describe what you want. You get a complete prompt that you can paste into the language model of your choice.</p>
+      </header>
+      <div class="box" id="box"><div class="tag" data-part><b>Role</b></div><div class="tag" data-part><b>Objective</b></div><div class="tag" data-part><b>Context</b></div><div class="tag" data-part><b>Requirements</b></div><div class="tag" data-part><b>Constraints</b></div><div class="tag" data-part><b>Deliverables</b></div><div class="tag" data-part><b>Quality bar</b></div><div class="tag" data-part><b>Output format</b></div></div>
+      <p class="legend" id="legend">A strong prompt has eight parts. Each crystal is one of them, and it lights up when your prompt has it.</p>
+      <div class="facts">
+        <div class="fact"><span>Parts found</span><b id="f-parts">–</b></div><div class="fact"><span>Words</span><b id="f-words">–</b></div>
+        <div class="fact"><span>Assumptions</span><b id="f-time">–</b></div><div class="fact"><span>Your rating</span><b id="f-rate">–</b></div>
+      </div>
+    </div>
+    <div class="panel" id="panel">
+      <div class="bar foil"><div class="seg" role="tablist" aria-label="Views" style="--n:4"><button type="button" role="tab" data-tab="idea" id="t-idea" aria-controls="p-idea" aria-selected="true">Idea</button><button type="button" role="tab" data-tab="prompt" id="t-prompt" aria-controls="p-prompt" aria-selected="false" tabindex="-1" disabled>Prompt</button><button type="button" role="tab" data-tab="past" id="t-past" aria-controls="p-past" aria-selected="false" tabindex="-1">Session</button><button type="button" role="tab" data-tab="more" id="t-more" aria-controls="p-more" aria-selected="false" tabindex="-1">Details</button></div></div>
 
-      <section class="workspace" aria-label="Prompt Architect">
-        <header class="topbar"><div><p class="eyebrow">YOUR PROMPT WORKSPACE</p><h1>Prompt <em>architect</em></h1></div><div class="top-actions"><button class="connection" id="providerButton" type="button"><span class="status-dot" id="statusDot"></span><span id="connectionText">Checking Ollama</span></button><button class="icon-button desktop-only" id="showInspector" type="button" aria-label="Show session details">◫</button></div></header>
+      <div class="pane" role="tabpanel" id="p-idea" aria-labelledby="t-idea">
+        <section class="card foil">
+          <h2><label for="idea">Your idea</label></h2>
+          <form id="form" novalidate><textarea id="idea" rows="5" placeholder="Describe what you want an LLM to help you create…"></textarea><p class="note warn" id="problem" role="alert" hidden></p>
+          <div class="act"><button type="submit" class="btn solid" id="go">Generate prompt <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15m-6-6l6 6-6 6"/></svg></button><button type="button" class="btn soft" id="abort" hidden>Stop waiting</button></div></form>
+          <p class="hint keys"><kbd>Enter</kbd> sends, <kbd>Shift Enter</kbd> starts a new line, <kbd>Ctrl K</kbd> starts over.</p>
+        </section>
+        <section class="card foil"><h2>Or start from one of these</h2><div class="shelf" id="tries"><button type="button" data-prompt="Create an original, production-ready multi-vendor marketplace with the discoverability and checkout capabilities users expect from leading marketplaces. I need the product plan, UI, backend architecture, and implementation steps."><b>Plan a marketplace</b><span>Get a complete build brief</span></button><button type="button" data-prompt="Build a premium landing page for an AI-powered finance app. It should feel trustworthy, have a clear conversion path, and include the copy, UX flows, and technical requirements."><b>Design a product</b><span>Turn a concept into a brief</span></button><button type="button" data-prompt="Create a robust prompt for an LLM to analyze customer feedback, find themes, identify product risks, and produce a prioritized action plan for a product team."><b>Analyze feedback</b><span>Create an expert workflow</span></button></div></section>
+        <p class="note"><b>No language model runs in this demo.</b> A simple stand-in sorts your words into the eight parts and adds sensible defaults. In the full version your own model writes the prompt, and your ratings help it improve. <a href="https://github.com/mantavyamaan/Prompt_optimizer">Run it on your computer</a>.</p>
+      </div>
 
-        <div class="conversation-scroll" id="chatScroll">
-          <section class="welcome" id="welcome">
-            <div class="orb" aria-hidden="true"><span></span></div><p class="eyebrow">PROMPT OPTIMIZER / PROMPT DESIGN</p><h2>Turn an idea into<br />a <em>great prompt.</em></h2>
-            <p class="welcome-copy">Describe the outcome you want. Prompt Optimizer creates a detailed, portable prompt for the LLM of your choice.</p>
-            <div class="suggestions">
-              <button class="suggestion" type="button" data-prompt="Create an original, production-ready multi-vendor marketplace with the discoverability and checkout capabilities users expect from leading marketplaces. I need the product plan, UI, backend architecture, and implementation steps."><span>01</span><b>Plan a marketplace</b><small>Get a complete build brief</small><i>→</i></button>
-              <button class="suggestion" type="button" data-prompt="Build a premium landing page for an AI-powered finance app. It should feel trustworthy, have a clear conversion path, and include the copy, UX flows, and technical requirements."><span>02</span><b>Design a product</b><small>Turn a concept into a brief</small><i>→</i></button>
-              <button class="suggestion" type="button" data-prompt="Create a robust prompt for an LLM to analyze customer feedback, find themes, identify product risks, and produce a prioritized action plan for a product team."><span>03</span><b>Analyze feedback</b><small>Create an expert workflow</small><i>→</i></button>
-            </div>
-          </section>
-          <section class="messages" id="messages" aria-live="polite"></section>
+      <div class="pane" role="tabpanel" id="p-prompt" aria-labelledby="t-prompt" hidden>
+        <section class="card foil"><h2 class="with"><span id="title">Your prompt</span></h2><div class="chips" id="parts"></div><p class="hint" id="said" hidden></p><pre id="text" class="answer" tabindex="0"></pre>
+          <div class="act"><button type="button" class="btn solid" id="copy"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.500"/><path d="M5.500 15H5a1.500 1.500 0 0 1-1.500-1.500V5A1.500 1.500 0 0 1 5 3.500h8.500A1.500 1.500 0 0 1 15 5v.5"/></svg> Copy the prompt</button><button type="button" class="btn soft" id="copy-all">Copy everything</button></div>
+          <p class="note warn" id="cut" hidden>The model stopped before the end, so the prompt may be cut off. It reached its limit for one answer.</p></section>
+        <section class="card foil" id="notes-card" hidden><h2>Notes</h2><div class="answer" id="notes"></div></section>
+        <section class="card foil"><h2>How good is it?</h2><p id="rate-hint">In the full version, ratings decide which way of writing prompts wins.</p>
+          <div class="field" style="margin-top:14px"><label for="score">Your score, from 0 to 100</label><output id="score-out">50</output><input type="range" id="score" min="0" max="100" value="50"></div>
+          <div class="act"><button type="button" class="btn soft" id="rate">Save the rating</button><button type="button" class="btn soft" id="again"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> New prompt</button></div></section>
+      </div>
 
-        </div>
+      <div class="pane" role="tabpanel" id="p-past" aria-labelledby="t-past" hidden><section class="card foil"><h2>This session</h2><p>Every prompt since you opened this page. Choose one to see it again.</p><div class="shelf" id="past"></div><div class="act"><button type="button" class="btn soft" id="fresh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> New prompt</button></div></section></div>
 
-        <footer class="composer-wrap"><form class="composer" id="composer"><textarea id="promptInput" rows="1" placeholder="Describe what you want an LLM to help you create…" aria-label="Message Prompt Optimizer"></textarea><div class="composer-bottom"><span class="input-hint"><kbd>Enter</kbd> send <span>·</span> <kbd>Shift Enter</kbd> line break</span><button class="send-button" id="sendButton" type="submit"><span>Generate prompt</span><b>↑</b></button></div></form><p class="disclaimer">Prompt Optimizer can make mistakes. Verify consequential information before relying on it.</p></footer>
-      </section>
-
-      <aside class="inspector" id="inspector"><div class="inspector-head"><p class="eyebrow">LIVE SESSION</p><button class="icon-button" id="closeInspector" type="button" aria-label="Hide session details">×</button></div><div class="model-card"><div class="model-glyph">✦</div><div><b id="modelName">Prompt Architect</b><small id="modelState">Checking local model…</small></div><span class="source-chip" id="sourceChip">OLLAMA</span></div><div class="metric-grid"><div><span>PARTS FOUND</span><b id="parts">—</b></div><div><span>LATENCY</span><b id="latency">—</b></div></div><section class="trace-card"><div class="card-head"><p>LAST RESPONSE</p><button id="copyTrace" type="button">Copy ID</button></div><code id="trace">No response yet.</code></section><section class="session-note"><p>HOW IT WORKS</p><ol><li><span>01</span>Your intent is converted into a complete LLM prompt.</li><li><span>02</span>The selected model generates a copy-ready result.</li><li><span>03</span>Feedback is attached to the exact response you rate.</li></ol></section></aside>
-    </main>
-
-    <dialog class="provider-dialog" id="providerDialog" aria-labelledby="providerTitle"><form class="provider-sheet" id="providerForm" novalidate><div class="sheet-top"><div><p class="eyebrow">MODEL CONNECTION</p><h2 id="providerTitle">Choose your <em>provider.</em></h2></div><button class="icon-button" type="button" id="closeProvider" aria-label="Close model settings">×</button></div><button class="ollama-choice" type="button" id="ollamaChoice"><span class="choice-icon">O</span><span><b>Local Ollama</b><small>Default · llama3.1:latest</small></span><strong>DEFAULT</strong></button><div class="divider"><span>OR USE YOUR OWN API KEY</span></div><label>Compatible API base URL<input id="providerUrl" name="base_url" type="url" value="https://api.openai.com" placeholder="https://api.your-provider.com" /></label><label>Model<input id="providerModel" name="model" type="text" placeholder="Provider model name" /></label><label>API key<input id="providerKey" name="api_key" type="password" placeholder="Paste a key for this session" autocomplete="off" /></label><p class="form-error" id="providerError" role="alert" hidden></p><p class="key-note">Your key is held only in this tab’s memory, sent only for your request, and never stored by Prompt Optimizer.</p><div class="sheet-actions"><button class="text-button" type="button" id="clearProvider">Use Ollama instead</button><button class="primary-button" type="submit">Use API key <span>→</span></button></div></form></dialog>
-
-    <template id="messageTemplate"><article class="message"><div class="avatar" aria-hidden="true"></div><div class="message-main"><div class="message-meta"><b></b><time></time></div><pre></pre><div class="message-actions" hidden><div class="score-container" style="display:flex; align-items:center; gap:8px;"><input type="range" class="score-slider" min="0" max="100" value="50" style="flex:1;"><span class="score-display" style="min-width:24px; font-size:12px; opacity:0.8;">50</span><button class="score-submit" type="button" style="padding:4px 10px; font-size:12px; border-radius:4px;">Rate</button></div><button data-copy-response type="button">Copy</button></div></div></article></template>
-    <script src="./app.js?v=4"></script>
-  </body>
+      <div class="pane" role="tabpanel" id="p-more" aria-labelledby="t-more" hidden>
+        <section class="card foil"><h2>Last answer</h2><dl class="list"><div><dt>Written by</dt><dd id="d-model">–</dd></div><div><dt>Runs on</dt><dd id="d-source">–</dd></div><div><dt>Category</dt><dd id="d-kind">–</dd></div><div><dt>Parts found</dt><dd id="d-sure">–</dd></div><div><dt>Answer ID</dt><dd id="d-trace">–</dd></div></dl><div class="act"><button type="button" class="btn soft" id="copy-id" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.500"/><path d="M5.500 15H5a1.500 1.500 0 0 1-1.500-1.500V5A1.500 1.500 0 0 1 5 3.500h8.500A1.500 1.500 0 0 1 15 5v.5"/></svg> Copy the ID</button></div></section>
+        <p class="note"><b>Please check important facts yourself.</b> Prompt Optimizer can make mistakes. The parts that were found say how complete a prompt is, not that everything in it is right.</p>
+      </div>
+    </div>
+  </div>
+</section>
+<div class="below"><div class="ground" aria-hidden="true"></div>
+<section id="how"><div class="wrap">
+  <h2 class="metal big" data-t="Prompts that evolve" style="display:inline-block">Prompts that evolve</h2>
+  <p class="sub">Writing one good prompt is a start. The full version keeps testing its own way of writing, and changes it only when a new version proves better.</p>
+  <div class="steps4">
+    <article class="foil"><svg viewBox="0 0 240 110" aria-hidden="true"><path class="faint" d="M20 26h70M20 44h50M20 62h62M20 80h38"/><path class="hard" d="M106 55h34m-11-11l11 11-11 11"/><rect class="solid-l" x="160" y="18" width="58" height="12" rx="4"/><rect class="soft-l" x="160" y="38" width="44" height="12" rx="4"/><rect class="solid-l" x="160" y="58" width="58" height="12" rx="4"/><rect class="soft-l" x="160" y="78" width="36" height="12" rx="4"/></svg><h3><span class="metal" data-t="Your idea gets its parts">Your idea gets its parts</span></h3><p>Role, objective, context, requirements, limits, deliverables, quality bar and output format, in one prompt that works with any model.</p></article>
+    <article class="foil"><svg viewBox="0 0 240 110" aria-hidden="true"><path class="hard" d="M20 30C60 30 60 80 100 80S140 30 180 30 212 52 220 58"/><path class="soft-l" fill="none" style="fill:none" d="M20 80C60 80 60 30 100 30S140 80 180 80 212 60 220 54"/><path class="faint" d="M36 38v34"/><path class="faint" d="M84 38v34"/><path class="faint" d="M116 38v34"/><path class="faint" d="M164 38v34"/></svg><h3><span class="metal" data-t="Versions are crossed">Versions are crossed</span></h3><p>Each round changes one part of its instructions: a new wording, a new example, or a part from an earlier version that did well. So it's clear what made the difference.</p></article>
+    <article class="foil"><svg viewBox="0 0 240 110" aria-hidden="true"><path class="faint" d="M24 92h192"/><rect class="soft-l" x="34" y="52" width="24" height="40" rx="4"/><rect class="soft-l" x="72" y="34" width="24" height="58" rx="4"/><rect class="soft-l" x="110" y="58" width="24" height="34" rx="4"/><rect class="solid-l" x="148" y="16" width="24" height="76" rx="4"/><rect class="soft-l" x="186" y="40" width="24" height="52" rx="4"/><path class="dash" d="M24 30h192"/></svg><h3><span class="metal" data-t="Every child is tested">Every child is tested</span></h3><p>Test cases that it has never seen decide if it goes on. A tenth of the real requests then goes to the candidate that passed.</p></article>
+    <article class="foil"><svg viewBox="0 0 240 110" aria-hidden="true"><path class="faint" d="M40 84h160"/><path class="hard" d="M40 84h136"/><circle class="solid-l" cx="176" cy="84" r="8"/><path class="hard" d="M104 50l12 11 24-28"/><circle class="soft-l" cx="122" cy="46" r="32"/></svg><h3><span class="metal" data-t="Your ratings decide">Your ratings decide</span></h3><p>A candidate takes over when its ratings average 85 or more, and at least as much as today's version. Both need five ratings first.</p></article>
+  </div>
+</div></section>
+</div>
+</main>
+<footer><div class="wrap"><div><a class="brand" href="https://mantavyamaan.github.io/"><span>MM</span><b>Mantavya Maan</b></a><p>Built by Mantavya Maan. The code for every project is on GitHub.</p></div><nav aria-label="Other projects" style="grid-template-columns:repeat(4,minmax(0,1fr))"><a href="https://mantavyamaan.github.io/Neural-Gateway/demo/"><b>Neural Gateway</b><span>Picks the right AI model for each request.</span></a><a href="https://mantavyamaan.github.io/Atlas-Router/atlas_router.html"><b>Atlas Router</b><span>The first version of the router, running in your browser.</span></a><a href="https://mantavyamaan.github.io/DocuMind-AI/static_demo/"><b>DocuMind AI</b><span>Answers questions from your own documents.</span></a><a href="https://mantavyamaan.github.io/Multi-Agent-Orchestrator/demo/"><b>Multi-Agent Orchestrator</b><span>Splits a goal into tasks and works on them side by side.</span></a></nav></div></footer>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="scene.js?v=4"></script>
+<script src="architect.js?v=4"></script>
+<script src="app.js?v=4"></script>
+</body>
 </html>

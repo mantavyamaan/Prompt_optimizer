@@ -9,10 +9,17 @@ const providerDialog = document.querySelector('#providerDialog');
 const providerForm = document.querySelector('#providerForm');
 const providerError = document.querySelector('#providerError');
 
+// Who answers: the server's own model (Ollama or a provider set on the server), or your key.
+const SOURCES = {
+  ollama: { name: 'Ollama', detail: 'local Ollama', chip: 'OLLAMA' },
+  http: { name: 'Server model', detail: 'set on the server', chip: 'SERVER' },
+  api_key: { name: 'API provider', detail: 'session API key', chip: 'API KEY' },
+};
+
+let serverMode = 'ollama';
 let sessionProvider = null;
 let submitting = false;
-let lastOutput = '';
-let conversationId = null;
+let lastTraceId = '';
 
 function timeLabel() {
   return new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' }).format(new Date());
@@ -113,19 +120,21 @@ async function ask(rawText) {
   if (sessionProvider) body.provider = sessionProvider;
   try {
     const response = await fetch('/query', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.detail || 'The selected model is unavailable.');
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(Array.isArray(data.detail) ? data.detail.map((item) => item.msg).join('. ') : data.detail || 'The selected model is unavailable.');
     typing.remove();
-    lastOutput = data.output;
+    lastTraceId = data.trace_id;
     addMessage(data.output, 'Prompt Optimizer', { traceId: data.trace_id });
-    document.querySelector('#confidence').textContent = `${Math.round(data.confidence * 100)}%`;
+    document.querySelector('#parts').textContent = data.parts ? `${data.parts_found} of ${data.parts}` : '—';
     document.querySelector('#latency').textContent = `${Math.round(performance.now() - started)}ms`;
     document.querySelector('#trace').textContent = `trace_id  ${data.trace_id}\ncategory  ${data.category}\nbackend   ${data.backend}\nsource    ${data.source}`;
-    setConnection({ label: data.source === 'api_key' ? 'API key connected' : 'Ollama connected', detail: `${data.backend} · ${data.source === 'api_key' ? 'session API key' : 'local Ollama'}`, source: data.source === 'api_key' ? 'API KEY' : 'OLLAMA' });
+    const source = SOURCES[data.source] || SOURCES.ollama;
+    setConnection({ label: `${source.name} connected`, detail: `${data.backend} · ${source.detail}`, source: source.chip });
   } catch (error) {
     typing.remove();
     addMessage(`I couldn’t generate a prompt: ${error.message}`, 'Prompt Optimizer');
-    setConnection({ label: sessionProvider ? 'API provider unavailable' : 'Ollama unavailable', detail: 'Check your selected model connection and try again.', source: sessionProvider ? 'API KEY' : 'OLLAMA', offline: true });
+    const source = sessionProvider ? SOURCES.api_key : SOURCES[serverMode];
+    setConnection({ label: `${source.name} unavailable`, detail: 'Check your selected model connection and try again.', source: source.chip, offline: true });
   } finally {
     setSubmitting(false);
     input.focus();
@@ -136,7 +145,11 @@ async function refreshHealth() {
   try {
     const response = await fetch('/health');
     const data = await response.json();
-    setConnection({ label: sessionProvider ? 'API key selected' : 'Ollama default', detail: sessionProvider ? `${sessionProvider.model} · session API key` : `${data.backend} · local Ollama`, source: sessionProvider ? 'API KEY' : 'OLLAMA' });
+    serverMode = SOURCES[data.mode] ? data.mode : 'ollama';
+    document.querySelector('#ollamaChoice b').textContent = serverMode === 'http' ? 'The server\'s model' : 'Local Ollama';
+    document.querySelector('#ollamaChoice small').textContent = `Default · ${data.backend}`;
+    const source = sessionProvider ? SOURCES.api_key : SOURCES[serverMode];
+    setConnection({ label: `${source.name} selected`, detail: `${sessionProvider ? sessionProvider.model : data.backend} · ${source.detail}`, source: source.chip });
   } catch {
     setConnection({ label: 'Server unavailable', detail: 'Start Prompt Optimizer, then refresh this page.', offline: true });
   }
@@ -145,9 +158,8 @@ async function refreshHealth() {
 function resetConversation() {
   messages.replaceChildren();
   welcome.hidden = false;
-  lastOutput = '';
-  conversationId = null;
-  document.querySelector('#confidence').textContent = '—';
+  lastTraceId = '';
+  document.querySelector('#parts').textContent = '—';
   document.querySelector('#latency').textContent = '—';
   document.querySelector('#trace').textContent = 'No response yet.';
   input.focus();
@@ -155,10 +167,6 @@ function resetConversation() {
 
 composer.addEventListener('submit', (e) => {
   e.preventDefault();
-  ask(input.value);
-});
-
-sendButton.addEventListener('click', () => {
   ask(input.value);
 });
 
@@ -178,36 +186,58 @@ document.querySelectorAll('.suggestion').forEach(btn => {
 });
 
 document.querySelector('#openProviderFromSide')?.addEventListener('click', () => providerDialog.showModal());
+document.querySelector('#providerButton')?.addEventListener('click', () => providerDialog.showModal());
 document.querySelector('#closeProvider')?.addEventListener('click', () => providerDialog.close());
-document.querySelector('#clearProvider')?.addEventListener('click', () => {
+document.querySelector('#clearProvider')?.addEventListener('click', useServerModel);
+
+function useServerModel() {
   sessionProvider = null;
+  document.querySelector('#providerKey').value = '';
   providerDialog.close();
   refreshHealth();
-});
+}
 
 if (providerForm) {
   providerForm.addEventListener('submit', (e) => {
     e.preventDefault();
     const formData = new FormData(providerForm);
-    const url = formData.get('base_url');
-    const model = formData.get('model');
-    const key = formData.get('api_key');
-    if (!url || !model) {
-      providerError.textContent = 'Base URL and Model are required.';
+    // The names are the ones that POST /query expects.
+    const provider = {
+      base_url: formData.get('base_url').trim(),
+      model: formData.get('model').trim(),
+      api_key: formData.get('api_key').trim(),
+    };
+    if (!/^https?:\/\/./.test(provider.base_url) || !provider.model) {
+      providerError.textContent = 'Enter an address that begins with http:// or https://, and a model name.';
       providerError.hidden = false;
       return;
     }
     providerError.hidden = true;
-    sessionProvider = { url, model, key };
+    sessionProvider = provider;
     providerDialog.close();
     refreshHealth();
   });
 }
 
-document.querySelector('#ollamaChoice')?.addEventListener('click', () => {
-  sessionProvider = null;
-  providerDialog.close();
-  refreshHealth();
+document.querySelector('#ollamaChoice')?.addEventListener('click', useServerModel);
+
+/* ── session details: hide, show, copy the ID ── */
+const shell = document.querySelector('.shell');
+const inspector = document.querySelector('#inspector');
+
+function showInspector(visible) {
+  inspector.hidden = !visible;
+  shell.classList.toggle('inspector-hidden', !visible);
+}
+
+document.querySelector('#closeInspector').addEventListener('click', () => showInspector(false));
+document.querySelector('#showInspector').addEventListener('click', () => showInspector(inspector.hidden));
+document.querySelector('#copyTrace').addEventListener('click', (e) => { if (lastTraceId) copyText(lastTraceId, e.currentTarget); });
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    resetConversation();
+  }
 });
 
 refreshHealth();

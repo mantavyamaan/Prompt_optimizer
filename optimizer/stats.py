@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from statistics import fmean, variance
+from statistics import NormalDist, fmean, variance
 
 ALPHA = 0.05
 
@@ -41,30 +41,20 @@ def sign_test(wins: int, losses: int) -> float:
 
 def minimum_detectable_effect(
     n: int,
-    sample_variance: float,
+    delta_variance: float,
     alpha: float = ALPHA,
     power: float = 0.8,
 ) -> float:
-    """Minimum detectable effect using normal approximation.
+    """Smallest true gain that a fixed test on n paired cases would find with this power.
 
-    This is a transparent diagnostic; it is not used as a promotion criterion.
+    The input is the variance of the per-case differences, so the mean difference has variance
+    delta_variance / n. (Two separate groups would need 2 * variance / n.)
+    This is a diagnostic only; it is not used as a promotion criterion.
     """
     if n <= 0:
         return float("inf")
-    # Z-scores derived from alpha and power (not hardcoded).
-    z_alpha = _z_score(1 - alpha / 2)
-    z_power = _z_score(power)
-    return (z_alpha + z_power) * math.sqrt(2 * max(sample_variance, 1e-9) / n)
-
-
-def _z_score(p: float) -> float:
-    """Rational approximation of the inverse normal CDF (Abramowitz & Stegun 26.2.17)."""
-    p = max(1e-9, min(1 - 1e-9, p))
-    t = math.sqrt(-2 * math.log(min(p, 1 - p)))
-    c = (2.515517, 0.802853, 0.010328)
-    d = (1.432788, 0.189269, 0.001308)
-    approx = t - (c[0] + c[1] * t + c[2] * t ** 2) / (1 + d[0] * t + d[1] * t ** 2 + d[2] * t ** 3)
-    return approx if p >= 0.5 else -approx
+    z = NormalDist().inv_cdf
+    return (z(1 - alpha / 2) + z(power)) * math.sqrt(max(delta_variance, 1e-9) / n)
 
 
 def paired_deltas(champion: dict[str, float], challenger: dict[str, float]) -> tuple[list[float], int, int, int]:

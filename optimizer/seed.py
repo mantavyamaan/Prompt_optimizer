@@ -22,11 +22,8 @@ _ADVERSARIAL_SUFFIXES = [
 def seed_extraction(count: int = 120) -> None:
     init_db()
     rng = random.Random(42)
-    tiers = (
-        ["routine"] * int(count * 0.60)
-        + ["hard"] * int(count * 0.25)
-        + ["adversarial"] * (count - int(count * 0.85))
-    )
+    routine, hard = int(count * 0.60), int(count * 0.25)
+    tiers = ["routine"] * routine + ["hard"] * hard + ["adversarial"] * (count - routine - hard)
     per_tier: dict[str, list[dict]] = {"routine": [], "hard": [], "adversarial": []}
     for index, tier in enumerate(tiers):
         keys = rng.sample(FIELDS, k=3 if tier == "routine" else 5)

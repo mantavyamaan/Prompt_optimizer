@@ -33,18 +33,22 @@ def schema_match(case: BenchmarkCase, output: str) -> MetricResult:
         actual = json.loads(extract_json(output))
     except (ValueError, json.JSONDecodeError) as exc:
         return MetricResult(name="primary:schema_match", passed=False, score=0, detail=f"unparseable: {exc}")
-    required = list(expected)
-    matched = sum(actual.get(key) == expected[key] for key in required)
-    score = matched / max(1, len(required))
-    return MetricResult(name="primary:schema_match", passed=score == 1, score=score, detail=f"{matched}/{len(required)} keys")
+    # An invented key is as wrong as a missing one, so both lower the score.
+    keys = set(expected) | set(actual)
+    matched = sum(key in actual and key in expected and actual[key] == expected[key] for key in keys)
+    score = matched / len(keys) if keys else 1.0
+    return MetricResult(name="primary:schema_match", passed=score == 1, score=score, detail=f"{matched}/{len(keys)} keys")
 
 
 def format_valid(case: BenchmarkCase, output: str) -> MetricResult:
+    """The answer must be the JSON object alone; schema_match also reads one after an introduction."""
     try:
         extract_json(output)
-        return MetricResult(name="format_valid", passed=True, score=1)
     except ValueError as exc:
         return MetricResult(name="format_valid", passed=False, score=0, detail=str(exc))
+    if not re.match(r"(?:```(?:json)?\s*)?\{", output.strip(), re.I):
+        return MetricResult(name="format_valid", passed=False, score=0, detail="text before the JSON object")
+    return MetricResult(name="format_valid", passed=True, score=1)
 
 
 def length_ratio(case: BenchmarkCase, output: str) -> MetricResult:
@@ -56,38 +60,76 @@ def length_ratio(case: BenchmarkCase, output: str) -> MetricResult:
 
 # ── prompt_design evaluators ───────────────────────────────────────────────────
 
-def _has_code_block(text: str) -> bool:
-    return bool(re.search(r"```", text))
+# The eight parts that the Prompt Architect promises, and the words that give each one away.
+PROMPT_PARTS = {
+    "role": r"\b(expert role|role|persona|you are|act as)\b",
+    "objective": r"\b(objectives?|goals?|mission|purpose|task)\b",
+    "context": r"\b(context|background|audience|assumptions?|situation)\b",
+    "requirements": r"\b(requirements?|must|features?|needs to|should)\b",
+    "constraints": r"\b(constraints?|do not|don't|avoid|never|limitations?|boundaries)\b",
+    "deliverables": r"\b(deliverables?|deliver|provide|produce|include)\b",
+    "quality bar": r"\b(quality|verify|verification|acceptance|success criteria|checklist|standards?)\b",
+    "output format": r"\b(output|format|response structure|structure your|respond|return)\b",
+}
+_HEADING_LINE = re.compile(r"^\s*(#{1,6}\s|\*\*|\d+[.)]\s*\*\*|<\w)")
+_COPY_READY = re.compile(r"copy.?ready\s+prompt", re.I)
 
 
-def _has_heading(text: str) -> bool:
-    return bool(re.search(r"copy.?ready\s+prompt", text, re.I))
+def _has_heading(output: str) -> bool:
+    return bool(_COPY_READY.search(output))
+
+
+def prompt_block(output: str) -> str | None:
+    """The prompt itself: from the first code fence that opens a line to the last one."""
+    fences = list(re.finditer(r"^[ \t]*```.*$", output, re.M))
+    if len(fences) < 2:
+        return None
+    return output[fences[0].end():fences[-1].start()].strip() or None
+
+
+def prompt_parts(prompt: str) -> dict[str, float]:
+    """1 for a part with its own heading, 0.5 for one that is only mentioned, 0 for a missing one."""
+    lines = prompt.split("\n")
+    headings = {
+        index for index, line in enumerate(lines)
+        if _HEADING_LINE.match(line) or (len(line) < 60 and line.rstrip().endswith(":"))
+    }
+    scores: dict[str, float] = {}
+    for part, words in PROMPT_PARTS.items():
+        own = next((index for index in sorted(headings) if re.search(words, lines[index], re.I)), None)
+        if own is not None:
+            headings.discard(own)  # One heading can't stand for two parts.
+            scores[part] = 1.0
+        else:
+            scores[part] = 0.5 if re.search(words, prompt, re.I) else 0.0
+    return scores
 
 
 def prompt_structure(case: BenchmarkCase, output: str) -> MetricResult:
-    """Primary metric: output must contain a copy-ready heading and a code block."""
-    has_block = _has_code_block(output)
-    has_head = _has_heading(output)
-    passed = has_block and has_head
-    score = (0.5 if has_head else 0.0) + (0.5 if has_block else 0.0)
-    detail = f"heading={'yes' if has_head else 'no'}, code_block={'yes' if has_block else 'no'}"
-    return MetricResult(name="primary:prompt_structure", passed=passed, score=score, detail=detail)
+    """Primary metric: the copy-ready heading (1/4), a code block (1/4) and the eight parts in it (1/2)."""
+    heading, block = _has_heading(output), prompt_block(output)
+    parts = prompt_parts(block or "")
+    score = (0.25 if heading else 0.0) + (0.25 if block else 0.0) + 0.5 * sum(parts.values()) / len(parts)
+    missing = [part for part, value in parts.items() if value == 0]
+    detail = f"heading={'yes' if heading else 'no'}, code_block={'yes' if block else 'no'}, missing={', '.join(missing) or 'none'}"
+    return MetricResult(name="primary:prompt_structure", passed=heading and bool(block) and not missing, score=score, detail=detail)
 
 
 def prompt_length(case: BenchmarkCase, output: str) -> MetricResult:
-    """A useful prompt must be at least 200 characters and no more than 6000."""
-    n = len(output.strip())
+    """The prompt itself, without the notes around it, must have 200 to 6000 characters."""
+    n = len(prompt_block(output) or "")
     passed = 200 <= n <= 6000
-    score = 1.0 if passed else 0.0
-    return MetricResult(name="prompt_length", passed=passed, score=score, detail=f"length={n}")
+    return MetricResult(name="prompt_length", passed=passed, score=1.0 if passed else 0.0, detail=f"length={n}")
 
 
 def no_direct_answer(case: BenchmarkCase, output: str) -> MetricResult:
-    """The optimizer must not answer the user's task directly — it must produce a prompt."""
-    # A direct answer would lack both a code block and the heading.
-    indirect = _has_code_block(output) or _has_heading(output)
-    return MetricResult(name="no_direct_answer", passed=indirect, score=1.0 if indirect else 0.0,
-                        detail="prompt structure present" if indirect else "looks like direct answer")
+    """The optimizer must return a prompt, not do the user's task.
+
+    Only the heading tells them apart: a direct answer to "write a script" has a code block too.
+    """
+    passed = _has_heading(output)
+    return MetricResult(name="no_direct_answer", passed=passed, score=1.0 if passed else 0.0,
+                        detail="copy-ready heading present" if passed else "looks like direct answer")
 
 
 EVALUATORS: dict[str, tuple] = {

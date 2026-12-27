@@ -9,7 +9,7 @@ from .db import conn, dumps, new_id
 from .gate import run_gate
 from .models import Prompt
 from .runner import load_cases, load_prompt, open_manifest, per_case_scores, run_benchmark
-from .seed import seed_all
+from .seed import seed_all, seed_extraction
 
 
 async def aa_null_test(repetitions: int = 10) -> float:
@@ -34,6 +34,9 @@ async def aa_null_test(repetitions: int = 10) -> float:
 async def planted_winner_test() -> bool:
     """Create a deliberately better candidate and confirm it reaches a review-eligible verdict."""
     seed_all()
+    # The default 31 holdout cases can only confirm gains of about 0.24 at the 5% level,
+    # so the planted gain of about 0.2 needs a larger set.
+    seed_extraction(count=360)
     with conn() as connection:
         champion_id = connection.execute("SELECT prompt_id FROM prompts WHERE status='champion' AND category='extraction'").fetchone()["prompt_id"]
     champion = load_prompt(champion_id)

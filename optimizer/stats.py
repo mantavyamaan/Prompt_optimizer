@@ -12,6 +12,11 @@ def confidence_sequence(deltas: list[float], alpha: float = ALPHA) -> tuple[bool
     The mixture boundary supports repeated looks. It is intentionally paired,
     so per-case correlations are retained instead of being discarded in an
     aggregate win rate.
+
+    With mixture variance t2 on the mean and per-case variance s2, the radius is
+    sqrt((s2 + n*t2) * (s2 / t2) * log((s2 + n*t2) / (alpha^2 * s2))) / n.
+    s2 is estimated from the data, so the guarantee is approximate: it needs a
+    minimum number of cases and is weakest when large losses are very rare.
     """
     n = len(deltas)
     if n < 5:
@@ -21,7 +26,7 @@ def confidence_sequence(deltas: list[float], alpha: float = ALPHA) -> tuple[bool
     tau_squared = 0.01
     mixture_variance = sample_var + n * tau_squared
     log_term = math.log(mixture_variance / (alpha ** 2 * sample_var))
-    radius = math.sqrt(max(0.0, mixture_variance * log_term / (n ** 2)))
+    radius = math.sqrt(max(0.0, mixture_variance * (sample_var / tau_squared) * log_term)) / n
     low, high = max(-1.0, mean - radius), min(1.0, mean + radius)
     return low > 0 or high < 0, low, high
 

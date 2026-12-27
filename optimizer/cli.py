@@ -5,11 +5,29 @@ import json
 
 import typer
 
-from .backends import MockLLM
-from .cycle import nightly_cycle, promote as deploy_prompt, vault_check
+from .backends import HTTPBackend, MockLLM
+from .cycle import nightly_cycle, open_proposals, promote as deploy_prompt, vault_check
 from .db import conn, init_db
 
 app = typer.Typer(help="Evidence-driven prompt optimization commands.")
+LIVE = typer.Option(False, "--live", help="Judge with your real model instead of the built-in mock, whose answers say nothing about a prompt's quality.")
+
+
+def judged_by(live: bool, job):
+    """Run job(backend) with the mock model, or with the server's model for --live."""
+    async def main():
+        if not live:
+            typer.echo("Judged by the mock model: this shows how the machinery works, not how good a prompt is. Add --live for your model.")
+            return await job(MockLLM())
+        from .serve import build_backend
+        backend: HTTPBackend = build_backend()
+        typer.echo(f"Judged by {backend.model_tag}.")
+        try:
+            return await job(backend)
+        finally:
+            await backend.close()
+
+    return asyncio.run(main())
 
 
 @app.command()
@@ -21,10 +39,10 @@ def seed() -> None:
 
 
 @app.command()
-def run(category: str = "extraction") -> None:
-    """Run one full train-to-holdout optimization cycle using the mock backend."""
+def run(category: str = "extraction", live: bool = LIVE) -> None:
+    """Run one full train-to-holdout optimization cycle, with the mock backend unless --live is given."""
     init_db()
-    verdict = asyncio.run(nightly_cycle(MockLLM(), category))
+    verdict = judged_by(live, lambda backend: nightly_cycle(backend, category))
     if verdict is None:
         raise typer.BadParameter(f"No champion or train data for category {category!r}; run `seed` first.")
     typer.echo(json.dumps(verdict.model_dump(), indent=2))
@@ -34,9 +52,8 @@ def run(category: str = "extraction") -> None:
 def review(limit: int = 10) -> None:
     """List generated candidates and pending, evidence-backed promotion proposals."""
     init_db()
+    proposals = open_proposals()[:limit]
     with conn() as connection:
-        proposals = connection.execute("""SELECT category,old_champion,new_champion,holdout_delta,ci_low,ci_high,created_at
-            FROM promotions WHERE vault_confirmed IS NULL ORDER BY created_at DESC LIMIT ?""", (limit,)).fetchall()
         candidates = connection.execute("""SELECT prompt_id,parent_id,mutation_note,created_at FROM prompts
             WHERE status='candidate' ORDER BY created_at DESC LIMIT ?""", (limit,)).fetchall()
     if proposals:
@@ -55,7 +72,7 @@ def review(limit: int = 10) -> None:
 def promote_command(category: str, prompt_id: str) -> None:
     """Human-controlled deployment; run vault-check afterward."""
     deploy_prompt(category, prompt_id)
-    typer.echo(f"Promoted {prompt_id}; serving cache invalidated. Run vault-check for a post-deployment regression guardrail.")
+    typer.echo(f"Promoted {prompt_id}. A running server uses it from the next message on. Run vault-check for a post-deployment regression guardrail.")
 
 
 @app.command("rollback")
@@ -66,15 +83,15 @@ def rollback(category: str, prompt_id: str) -> None:
 
 
 @app.command("vault-check")
-def vault_check_command(category: str, old_champion: str, candidate: str) -> None:
+def vault_check_command(category: str, old_champion: str, candidate: str, live: bool = LIVE) -> None:
     """Compare a reviewed candidate with its prior champion on untouched vault data."""
-    verdict = asyncio.run(vault_check(MockLLM(), category, old_champion, candidate))
+    verdict = judged_by(live, lambda backend: vault_check(backend, category, old_champion, candidate))
     typer.echo(json.dumps(verdict.model_dump(), indent=2))
 
 
 @app.command("generate-data")
 def generate_data(category: str = "extraction", count: int = 20) -> None:
-    """Dynamically generate massive synthetic edge cases using the LLM."""
+    """Generate synthetic edge cases with your model."""
     from .synthetic import generate_synthetic_cases
     init_db()
     typer.echo(f"Starting synthetic generation for {category}...")

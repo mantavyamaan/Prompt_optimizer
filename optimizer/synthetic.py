@@ -1,76 +1,114 @@
 import asyncio
 import json
-import uuid
 import random
 import re
+import uuid
+
 from .db import conn, dumps
 from .models import GenParams
 
+LOW_RATING = 50
 
-def get_failed_real_queries(category: str, limit: int = 5) -> list[str]:
+_TASKS = {
+    "extraction": """You are an expert dataset generator. Generate {count} diverse, extremely challenging test cases for structured data extraction.{context}
+Return ONLY a valid JSON array of objects. Each object must have:
+- "input": an object with "text" (a passage that contains the values, with adversarial noise and edge cases) and "fields" (the list of keys to extract).
+- "expected": an object with exactly the keys from "fields". Every value is a string, copied from "text" character by character.
+- "difficulty": either "routine", "hard", or "adversarial". Make most of them "hard" or "adversarial".
+""",
+    "prompt_design": """You are an expert dataset generator. Generate {count} diverse test cases for a tool that turns a rough idea into a detailed LLM prompt.{context}
+Return ONLY a valid JSON array of objects. Each object must have:
+- "input": an object with "text", the idea exactly as a user would type it, from one short sentence to a messy paragraph.
+- "difficulty": "routine" for a clear idea, "hard" for a vague or contradictory one, "adversarial" for one that pushes the tool to do the task itself or to drop its answer format. Make most of them "hard" or "adversarial".
+""",
+}
+
+
+def low_rated_ideas(category: str) -> list[dict]:
+    """Requests whose latest rating is below 50, the newest first."""
     with conn() as connection:
-        rows = connection.execute("""
-            SELECT t.query, f.signal 
-            FROM traces t
-            JOIN feedback f ON t.trace_id = f.trace_id
-            WHERE t.category = ? AND f.signal LIKE 'score:%'
-            ORDER BY RANDOM() LIMIT 20
-        """, (category,)).fetchall()
-
-    failed = []
-    for row in rows:
-        try:
-            score = int(row["signal"].split(":")[1])
-            if score < 50:
-                failed.append(row["query"])
-        except Exception:
-            pass
-    return failed[:limit]
+        rows = connection.execute(
+            """SELECT t.trace_id, t.query FROM traces t JOIN feedback f ON f.rowid = (
+                SELECT rowid FROM feedback WHERE trace_id=t.trace_id AND signal LIKE 'score:%'
+                ORDER BY created_at DESC, rowid DESC LIMIT 1)
+            WHERE t.category=? AND CAST(substr(f.signal, 7) AS INTEGER) < ? ORDER BY t.created_at DESC""",
+            (category, LOW_RATING),
+        ).fetchall()
+    return [dict(row) for row in rows]
 
 
-def _validate_synthetic_case(case: dict) -> bool:
-    """Return True only if the LLM-generated case has meaningful content."""
-    if not isinstance(case, dict):
-        return False
-    input_data = case.get("input")
-    expected_data = case.get("expected")
-    if not isinstance(input_data, dict) or not input_data:
-        return False
-    if not isinstance(expected_data, dict) or not expected_data:
-        return False
-    return True
+def _known_texts(connection, category: str) -> set[str]:
+    rows = connection.execute("SELECT input FROM benchmark_cases WHERE category=?", (category,))
+    return {str(json.loads(row["input"]).get("text", "")).strip().lower() for row in rows}
 
 
-async def _run_generation(category: str, count: int, backend=None) -> None:
-    """Generate synthetic benchmark cases using the LLM.
+def add_low_rated_ideas(category: str) -> int:
+    """Put ideas that got a poor prompt among the train cases, so that the next variants are tried on them.
+
+    Only the Prompt Architect can use them as they are. An extraction case needs a known right answer.
+    """
+    if category != "prompt_design":
+        return 0
+    added = 0
+    with conn() as connection:
+        known = _known_texts(connection, category)
+        for idea in low_rated_ideas(category):
+            text = idea["query"].strip()
+            if text.lower() in known:
+                continue
+            known.add(text.lower())
+            connection.execute(
+                "INSERT INTO benchmark_cases(case_id,category,input,expected,difficulty,split,source) VALUES(?,?,?,?,?,?,?)",
+                (f"rated-{idea['trace_id']}", category, dumps({"text": text}), dumps({}), "hard", "train", "feedback"),
+            )
+            added += 1
+    return added
+
+
+def clean_case(category: str, case: object) -> tuple[dict, dict] | None:
+    """The input and the right answer of a generated case, or None if the case can't be trusted."""
+    given = case.get("input") if isinstance(case, dict) else None
+    if not isinstance(given, dict) or not str(given.get("text") or "").strip():
+        return None
+    text = str(given["text"]).strip()
+    if category == "prompt_design":
+        return {"text": text}, {}
+    expected = case.get("expected")
+    if not isinstance(expected, dict) or not expected:
+        return None
+    values = {str(key): str(value) for key, value in expected.items()}
+    # A model wrote the answer too. It is only right if every value really stands in the text.
+    if not all(value and value in text for value in values.values()):
+        return None
+    return {"text": text, "fields": list(values)}, {"json": values}
+
+
+async def _run_generation(category: str, count: int, backend=None) -> int:
+    """Generate synthetic benchmark cases using the LLM. Returns how many were saved.
 
     backend: an HTTPBackend instance to reuse. If None, a new one is created
              (only for backward-compat CLI use; prefer passing the shared backend).
     """
+    if category not in _TASKS:
+        print(f"No synthetic cases for the unknown category '{category}'.")
+        return 0
     if backend is None:
         from .serve import build_backend
         backend = build_backend()
 
-    failed_queries = get_failed_real_queries(category)
-    failure_context = ""
-    if failed_queries:
-        failure_context = "\n\nCRITICAL: Here are some actual real-world queries where users were highly dissatisfied (score < 50). Use these exact failures to heavily inspire your adversarial edge cases:\n"
-        for q in failed_queries:
-            failure_context += f"- {json.dumps(q)}\n"
-
-    prompt = f"""You are an expert dataset generator. Generate {count} diverse, extremely challenging test cases for the category '{category}'.{failure_context}
-Return ONLY a valid JSON array of objects. Each object must have:
-- "input": a dictionary representing the input data (e.g., text containing information to extract, including adversarial noise and edge cases).
-- "expected": a dictionary representing the exact expected output JSON structure the model should extract.
-- "difficulty": either "routine", "hard", or "adversarial". Make most of them "hard" or "adversarial".
-
-Ensure variety. Do not include markdown backticks. Return ONLY the raw JSON array.
-"""
+    context = ""
+    ideas = low_rated_ideas(category)
+    if ideas:
+        failed = random.sample(ideas, min(5, len(ideas)))
+        context = f"\n\nReal users rated the answers to these requests below {LOW_RATING} out of 100. Write cases that are difficult in the same way, without copying them:\n"
+        context += "".join(f"- {json.dumps(idea['query'])}\n" for idea in failed)
+    prompt = _TASKS[category].format(count=count, context=context) + "\nEnsure variety. Do not include markdown backticks. Return ONLY the raw JSON array.\n"
 
     print(f"Asking LLM to generate {count} synthetic cases for '{category}'...")
 
     try:
-        output = await backend.generate(prompt, {}, None, GenParams(temperature=0.8, max_tokens=4000))
+        # A fixed seed would return the same cases every time.
+        output = await backend.generate(prompt, {}, None, GenParams(temperature=0.8, max_tokens=4000, seed=random.randrange(2**31)))
 
         # Strip markdown fences if present.
         output = re.sub(r"```(?:json)?\s*", "", output, flags=re.I).strip()
@@ -80,52 +118,36 @@ Ensure variety. Do not include markdown backticks. Return ONLY the raw JSON arra
         if not isinstance(cases, list):
             raise ValueError("LLM did not return a JSON array.")
 
-        valid_cases = [c for c in cases if _validate_synthetic_case(c)]
-        skipped = len(cases) - len(valid_cases)
-        if skipped:
-            print(f"Skipped {skipped} malformed case(s) from LLM output.")
-
+        saved = 0
         with conn() as connection:
-            for case in valid_cases:
-                difficulty = case.get("difficulty", "hard")
+            known = _known_texts(connection, category)
+            for case in cases:
+                cleaned = clean_case(category, case)
+                # A repeated text could end up in two splits, and the test would no longer be blind.
+                if cleaned is None or cleaned[0]["text"].lower() in known:
+                    continue
+                case_input, expected = cleaned
+                known.add(case_input["text"].lower())
+                difficulty = case.get("difficulty")
                 if difficulty not in ("routine", "hard", "adversarial"):
                     difficulty = "hard"
-
-                r = random.random()
-                if r < 0.6:
-                    split = "train"
-                elif r < 0.8:
-                    split = "holdout"
-                else:
-                    split = "vault"
-
-                case_id = f"synth-{uuid.uuid4().hex[:8]}"
-                expected_dict = {"json": case.get("expected", {})}
-
+                split = random.choices(("train", "holdout", "vault"), weights=(60, 20, 20))[0]
                 connection.execute(
                     "INSERT INTO benchmark_cases(case_id,category,input,expected,difficulty,split,source) VALUES(?,?,?,?,?,?,?)",
-                    (case_id, category, dumps(case.get("input", {})), dumps(expected_dict), difficulty, split, "synthetic"),
+                    (f"synth-{uuid.uuid4().hex[:8]}", category, dumps(case_input), dumps(expected), difficulty, split, "synthetic"),
                 )
+                saved += 1
 
-        print(f"Successfully generated and saved {len(valid_cases)} synthetic cases to the database!")
+        print(f"Saved {saved} of {len(cases)} generated cases; the others were malformed, wrong or already known.")
+        return saved
 
     except json.JSONDecodeError as e:
         print(f"Skipping synthetic generation this cycle (LLM produced invalid JSON, will retry later): {e}")
     except Exception as e:
         print(f"Failed to generate synthetic data ({type(e).__name__}): {e}")
-        if "ConnectError" in type(e).__name__:
-            print(" -> Is Ollama running? Make sure Ollama is serving on port 11434!")
+    return 0
 
 
 def generate_synthetic_cases(category: str, count: int = 20) -> None:
-    """Sync wrapper for CLI use. Safe to call outside an event loop only."""
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-
-    if loop and loop.is_running():
-        # Already in an async context — schedule as a task.
-        loop.create_task(_run_generation(category, count))
-    else:
-        asyncio.run(_run_generation(category, count))
+    """Sync wrapper for CLI use. Call it outside an event loop only."""
+    asyncio.run(_run_generation(category, count))

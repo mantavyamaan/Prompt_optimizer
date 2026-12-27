@@ -8,15 +8,24 @@ import random
 from pathlib import Path
 
 from contextlib import asynccontextmanager
+
+import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from .backends import HTTPBackend
+from .backends import HTTPBackend, ModelUnavailable
 from .compiler import compile_prompt
+from .cycle import champion_id, open_proposals
 from .db import conn, init_db, new_id
+from .evaluators import PROMPT_PARTS, prompt_block, prompt_parts
 from .runner import load_prompt
+
+# Every message goes to the Prompt Architect. The extraction benchmark only exercises the optimizer.
+CATEGORY = "prompt_design"
+# Share of messages that a candidate answers while its A/B test is running.
+AB_TEST_SHARE = 0.10
 
 
 # ── Backend singleton ──────────────────────────────────────────────────────────
@@ -26,9 +35,14 @@ from .runner import load_prompt
 BACKEND: HTTPBackend | None = None
 
 
+def server_mode() -> str:
+    """"ollama" by default, or "http" for a provider set by OPTIMIZER_BACKEND."""
+    return "http" if os.getenv("OPTIMIZER_BACKEND", "ollama").lower() == "http" else "ollama"
+
+
 def build_backend() -> HTTPBackend:
     """Use local Ollama by default; server configuration can override it."""
-    if os.getenv("OPTIMIZER_BACKEND", "ollama").lower() == "http":
+    if server_mode() == "http":
         base_url = os.getenv("OPTIMIZER_BASE_URL")
         model = os.getenv("OPTIMIZER_MODEL")
         if not base_url or not model:
@@ -74,50 +88,36 @@ app = FastAPI(title="Prompt Optimizer", version="0.1.0", lifespan=lifespan)
 STATIC_DIR = Path(__file__).with_name("static")
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
-# Cache: category → champion prompt_id. Invalidated on every promotion.
-CHAMPION_CACHE: dict[str, str] = {}
-_cache_lock: asyncio.Lock | None = None
+def active_prompt_id(category: str) -> str | None:
+    """The champion, or for 10% of the messages the candidate whose A/B test is running.
 
-
-def _get_cache_lock() -> asyncio.Lock:
-    global _cache_lock
-    if _cache_lock is None:
-        _cache_lock = asyncio.Lock()
-    return _cache_lock
-
-
-def classify(text: str) -> tuple[str, float]:
-    # The browser product is a prompt architect.
-    # The extraction benchmark is retained for optimizer experiments only.
-    return "prompt_design", 0.96
-
-
-async def get_active_prompt_id(category: str) -> str | None:
-    """Return the current champion prompt_id, with optional 10% shadow traffic."""
-    async with _get_cache_lock():
-        if category not in CHAMPION_CACHE:
-            with conn() as connection:
-                row = connection.execute(
-                    "SELECT prompt_id FROM prompts WHERE category=? AND status='champion'",
-                    (category,),
-                ).fetchone()
-            if row is None:
-                return None
-            CHAMPION_CACHE[category] = row["prompt_id"]
-
-    champion = CHAMPION_CACHE[category]
-
-    # Shadow Deployment: route 10% of traffic to the top pending candidate.
-    if random.random() < 0.10:
-        with conn() as connection:
-            candidate = connection.execute(
-                "SELECT new_champion FROM promotions WHERE category=? AND vault_confirmed IS NULL ORDER BY created_at DESC LIMIT 1",
-                (category,),
-            ).fetchone()
-            if candidate:
-                return candidate["new_champion"]
-
+    Tests run one after the other, oldest proposal first, so that each one collects enough ratings.
+    """
+    champion = champion_id(category)
+    if champion is not None and random.random() < AB_TEST_SHARE:
+        proposals = open_proposals(category)
+        if proposals:
+            return proposals[0]["new_champion"]
     return champion
+
+
+def failure_message(exc: Exception, own_provider: bool, model: str) -> str:
+    """Say what the person can do about it, not only that it failed."""
+    cause = exc.__cause__ if isinstance(exc, ModelUnavailable) and exc.__cause__ else exc
+    status = cause.response.status_code if isinstance(cause, httpx.HTTPStatusError) else None
+    if status in (401, 403):
+        return "The provider didn't accept the API key."
+    if status == 404:
+        if own_provider or server_mode() == "http":
+            return f"The provider doesn't know the model {model}, or the address is wrong."
+        return f"Ollama doesn't have {model} yet. Run: ollama pull {model}"
+    if status == 429:
+        return "The provider's limit is reached. Wait a little and try again."
+    if status is not None:
+        return f"The model service refused the request (HTTP {status})."
+    if own_provider or server_mode() == "http":
+        return "The selected API provider could not be reached."
+    return f"Ollama is unavailable. Start Ollama and make sure that {model} is installed, then try again."
 
 
 # ── Request models ─────────────────────────────────────────────────────────────
@@ -126,7 +126,12 @@ class ProviderConfig(BaseModel):
     """Credentials are request-only: never persisted or logged by Prompt Optimizer."""
     base_url: str = Field(min_length=8, max_length=500)
     model: str = Field(min_length=1, max_length=200)
-    api_key: str = Field(min_length=1, max_length=1000)
+    api_key: str = Field(default="", max_length=1000)
+
+    @field_validator("api_key")
+    @classmethod
+    def allow_no_key(cls, value: str) -> str:
+        return value.strip() or "x"  # Local services such as vLLM or LM Studio need none.
 
     @field_validator("base_url")
     @classmethod
@@ -166,8 +171,7 @@ async def query(request: Query):
         raise HTTPException(status_code=503, detail="Server is still starting up — please retry in a moment.")
 
     started = time.perf_counter()
-    category, confidence = classify(request.text)
-    prompt_id = await get_active_prompt_id(category)
+    prompt_id = active_prompt_id(CATEGORY)
     if prompt_id is None:
         raise HTTPException(status_code=503, detail="No champion is deployed")
 
@@ -199,11 +203,8 @@ async def query(request: Query):
             compiled, {"text": request.text}, None, prompt.gen_params, priority=1
         )
     except Exception as exc:
-        message = (
-            "The selected API provider could not be reached."
-            if request.provider
-            else "Ollama is unavailable. Start Ollama and ensure llama3.1:latest is installed, then try again."
-        )
+        model = request.provider.model if request.provider else BACKEND.model_tag
+        message = failure_message(exc, request.provider is not None, model)
         raise HTTPException(status_code=503, detail=message) from exc
     finally:
         if temporary_backend is not None:
@@ -216,7 +217,7 @@ async def query(request: Query):
             """INSERT INTO traces(trace_id,query,category,confidence,prompt_id,compiled_hash,output,latency_ms,model_tag,conversation_id,created_at)
             VALUES(?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)""",
             (
-                trace_id, request.text, category, confidence, prompt_id,
+                trace_id, request.text, CATEGORY, 1.0, prompt_id,
                 prompt.compiled_hash, output, latency,
                 active_backend.model_tag, request.conversation_id,
             ),
@@ -227,13 +228,18 @@ async def query(request: Query):
                 (request.conversation_id,),
             )
 
+    parts = prompt_parts(prompt_block(output) or output)
     return {
         "trace_id": trace_id,
-        "category": category,
-        "confidence": confidence,
+        "category": CATEGORY,
+        # There is one category, so there is no doubt about it. How good the prompt is, is another
+        # question: parts_found counts which of its eight parts are in it.
+        "confidence": 1.0,
+        "parts_found": sum(score > 0 for score in parts.values()),
+        "parts": len(PROMPT_PARTS),
         "output": output,
         "backend": active_backend.model_tag,
-        "source": "api_key" if request.provider else "ollama",
+        "source": "api_key" if request.provider else server_mode(),
         "conversation_id": request.conversation_id,
     }
 
@@ -272,7 +278,7 @@ async def health():
     return {
         "ok": True,
         "backend": BACKEND.model_tag if BACKEND else "not_ready",
-        "mode": "ollama",
+        "mode": server_mode(),
         "api_key_override": "available",
     }
 

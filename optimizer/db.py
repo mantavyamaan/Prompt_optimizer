@@ -18,7 +18,7 @@ _TABLES = [
         gen_params TEXT NOT NULL, parent_id TEXT, lineage_depth INTEGER NOT NULL DEFAULT 0,
         mutation_note TEXT NOT NULL DEFAULT '', compiled_hash TEXT NOT NULL,
         status TEXT NOT NULL CHECK(status IN ('champion','candidate','retired')),
-        cooldown_until TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        cooldown_until TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, train_delta REAL
     )""",
     "CREATE INDEX IF NOT EXISTS idx_prompts_category_status ON prompts(category, status)",
     """CREATE TABLE IF NOT EXISTS benchmark_cases (
@@ -94,6 +94,10 @@ def init_db() -> None:
         columns = {row["name"] for row in connection.execute("PRAGMA table_info(traces)")}
         if "conversation_id" not in columns:
             connection.execute("ALTER TABLE traces ADD COLUMN conversation_id TEXT")
+        # Migrate: a prompt's lead over its parent on the train cases ranks crossover partners.
+        columns = {row["name"] for row in connection.execute("PRAGMA table_info(prompts)")}
+        if "train_delta" not in columns:
+            connection.execute("ALTER TABLE prompts ADD COLUMN train_delta REAL")
         # Migrate: feedback table now uses feedback_id PK (was trace_id).
         # If the old schema exists (trace_id PK with no feedback_id column), recreate.
         fb_cols = {row["name"] for row in connection.execute("PRAGMA table_info(feedback)")}
